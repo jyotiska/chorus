@@ -18,7 +18,10 @@ from tempfile import NamedTemporaryFile, TemporaryFile, mkdtemp
 from typing import BinaryIO
 from uuid import uuid4
 
-from chorus.harness.models import ArtifactCheck, RepositoryCommitDiff, RepositoryEntry, RepositoryFile, RepositoryTree
+from chorus.harness.models import (
+    ArtifactCheck, FrozenRepositoryIntegration, FrozenWorkerIntegration, FrozenWorktreeChanges,
+    RepositoryCommitDiff, RepositoryEntry, RepositoryFile, RepositoryTree,
+)
 from chorus.harness.experiment_paths import experiment_output_path
 from chorus.services.errors import ChorusError
 
@@ -420,14 +423,57 @@ class ExperimentGit:
         with self._locked(session_id) as session:
             return self._head(session / "repository", "refs/heads/main")
 
+    @staticmethod
+    def _worktree_changes(path: Path) -> list[str]:
+        # Disable rename detection so each NUL-delimited record has one path.
+        rows = _git(path, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+                    "--no-renames", "--untracked-files=all").stdout
+        return [row for row in rows.split("\0") if row]
+
+    def _frozen_changes(self, path: Path) -> FrozenWorktreeChanges:
+        rows = self._worktree_changes(path)
+        untracked = sum(row.startswith("?? ") for row in rows)
+        return FrozenWorktreeChanges(trackedChangeCount=len(rows) - untracked, untrackedFileCount=untracked)
+
+    def freeze_integration(self, session_id: str, agent_ids: list[str]) -> tuple[str, FrozenRepositoryIntegration]:
+        """Read the frozen main and publication evidence under the same Git lock."""
+        with self._locked(session_id) as session:
+            repo = session / "repository"
+            main = self._head(repo, "refs/heads/main")
+            main_changes = None
+            try:
+                branch = _git(repo, "symbolic-ref", "--quiet", "HEAD", check=False).stdout.strip()
+                if branch == "refs/heads/main":
+                    main_changes = self._frozen_changes(repo)
+            except ChorusError:
+                # Use null when worktree status could not be inspected.
+                pass
+            workers = []
+            for actor in agent_ids:
+                branch = f"agents/{_identifier(actor)}"
+                tip = ahead = changes = None
+                try:
+                    tip = self._head(repo, f"refs/heads/{branch}")
+                    ahead = int(_git(repo, "rev-list", "--count", tip, "--not", main).stdout)
+                except ChorusError:
+                    pass
+                try:
+                    path, _ = self._branch(session, actor)
+                    changes = self._frozen_changes(path)
+                except ChorusError:
+                    pass
+                workers.append(FrozenWorkerIntegration(
+                    agentId=actor, branch=branch, tipCommit=tip, aheadOfMainCount=ahead, changes=changes,
+                    syncPending=(session / "metadata" / f"sync-{actor}.json").exists(),
+                ))
+            return main, FrozenRepositoryIntegration(mainChanges=main_changes, worktrees=workers)
+
     def submission_status(self, session_id: str, actor: str) -> dict:
         with self._locked(session_id) as session:
             path, _ = self._branch(session, actor)
             main = self._head(path, "refs/heads/main")
             head = self._head(path)
-            # Disable rename detection so each NUL-delimited record has one path.
-            rows = _git(path, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all").stdout
-            changes = [row for row in rows.split("\0") if row]
+            changes = self._worktree_changes(path)
             return {
                 "mainCommit": main, "workerCommit": head,
                 "unmergedCommits": not self._ancestor(path, head, main),

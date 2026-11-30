@@ -13,7 +13,7 @@ from chorus import PROMPT_VERSION
 from chorus.llm.structured import strict_schema, unwrap_result
 from chorus.llm.usage import details as usage_details
 from chorus.llm.caching import cache_identity
-from chorus.llm.transport import CALL_TIMEOUT, assert_budget, input_estimate, logger
+from chorus.llm.transport import CALL_TIMEOUT, assert_budget, input_estimate, logger, tool_input_format
 from chorus.services.errors import ChorusError
 
 REASONING_MODELS = {"minimax/minimax-m3.1-flash", "z-ai/glm-5.3-flash"}
@@ -99,7 +99,7 @@ class OpenRouterTransport:
         key = self.require_key()
         reasoning_allowance = REASONING_ALLOWANCE if model in REASONING_MODELS else 0
         completion_allowance = output + reasoning_allowance
-        assert_budget(messages, completion_allowance, format={"tools": tools, "format": format} if tools else strict_schema(format) if format is not None else None)
+        assert_budget(messages, completion_allowance, format=tool_input_format(tools, format) if tools else strict_schema(format) if format is not None else None)
         started, outcome = time.monotonic(), "success"
         result: dict[str, Any] = {}
         reasoning = {"effort": "low", "exclude": True} if reasoning_allowance else {"enabled": False, "exclude": True}

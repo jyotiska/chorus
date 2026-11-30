@@ -6,15 +6,20 @@ import re
 from uuid import uuid4
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from fastapi.testclient import TestClient
 
 from chorus.api import create_app
+from chorus.harness import acceptance, app_coordination
+from chorus.harness.build_guard import BUILD_GUARD_VERSION, BuildGuard
 from chorus.harness.models import CUSTOM_STATEMENT_MAX_BYTES, ExperimentConfig, HarnessCommand
-from chorus.harness.experiment import event
+from chorus.harness.experiment import APP_PLAN_VERSION, BUILD_CONTEXT_VERSION, EXPERIMENT_OUTPUT_LIMIT, event
 from chorus.harness.experiment_tools import definitions
 from chorus.harness.service import HarnessService
+from chorus.llm.openrouter import OpenRouterTransport, REASONING_ALLOWANCE
+from chorus.llm.transport import CONTEXT_TOKENS, input_estimate, tool_input_format
 from chorus.services.errors import ChorusError
 
 
@@ -56,6 +61,7 @@ def test_custom_brief_request_and_archive_round_trip(tmp_path, starter, model):
     brief = "\n  Plan a low-walking trip to Bangkok.\r\n\r\n Include rest breaks and local transit.  \n"
     with TestClient(create_app(database, model, pacing=0)) as client:
         catalog = client.get("/api/v2/experiments/catalog").json()
+        assert catalog["defaultModel"] == "gpt-6-luna"
         assert [problem["id"] for problem in catalog["problems"]] == ["todoist", "linear", "notion", "typeform", "other"]
         assert catalog["customStatementMaxBytes"] == CUSTOM_STATEMENT_MAX_BYTES
         benchmarks = client.get("/api/v2/catalog").json()
@@ -164,6 +170,96 @@ async def wait_until(svc, sid, predicate):
             await asyncio.sleep(.01)
 
 
+async def test_preset_app_team_reads_merged_contract_from_a_stale_worktree(store, starter, model):
+    svc = HarnessService(store, model)
+    frontend, backend = app_coordination.FRONTEND, app_coordination.BACKEND
+    path = app_coordination.CONTRACT_PATH
+    content = "POST /api/tasks requires x-user-id and a title.\n"
+    try:
+        run = create(svc, [frontend, backend])
+        assert app_coordination.VERSION in run.engineVersion
+        runtime = svc.experiments
+
+        def handle(actor, phase, name, **args):
+            return runtime.handle(run.id, actor, run.generation, phase, tool(name, **args), str(uuid4()))
+
+        svc.repo.change(run.id, lambda state: setattr(state, "status", "running"))
+        assert handle(frontend, "plan", "submission_status")["code"] == "FORBIDDEN"
+        assert "owns frontend runtime code" in runtime.instructions(run, frontend, "plan")
+        svc.repo.change(run.id, lambda state: setattr(state.experiment, "phase", "build"))
+        assert handle(backend, "build", "workspace_write", path=path, content=content).get("error") is None
+        assert handle(backend, "build", "git_commit", message="Implement and document the task contract").get("error") is None
+        pr = handle(backend, "build", "pr_open", description="Publish task contract", tasks=[])
+        assert "error" not in pr
+        assert handle(backend, "build", "pr_merge", id=pr["id"])["status"] == "merged"
+        status = handle(frontend, "build", "submission_status")
+        assert status["workerCommit"] != status["mainCommit"]
+        assert handle(frontend, "build", "workspace_read", path=path)["code"] == "INVALID_ACTION"
+        shared = handle(frontend, "build", "main_read", path=path, revision=status["mainCommit"], offset=0)
+        assert shared["content"] == content
+        assert shared["revision"] == status["mainCommit"]
+        assert app_coordination.VERSION not in create(svc, [frontend]).engineVersion
+    finally:
+        await svc.close()
+
+
+async def test_todoist_acceptance_survives_failed_judge_and_export(store, starter, model, monkeypatch):
+    svc = HarnessService(store, model)
+    app = create_app(call=model)
+    app.state.harness = svc
+    checks = []
+    judgments = 0
+
+    async def smoke(sid, revision):
+        state = svc.repo.get(sid)
+        assert state.status == "reviewing"
+        assert state.experiment.frozen.mainCommit == revision
+        checks.append((sid, revision))
+        return {"revision": revision, "status": "failed", "detail": "The backend exited during the Inbox smoke test."}
+
+    async def judge_report(state, generation, checkout):
+        nonlocal judgments
+        judgments += 1
+        assert state.experiment.frozen.acceptanceCheck.status == "failed"
+        raise ValueError("Invalid judge report")
+
+    svc.experiments.inbox_smoke = smoke
+    monkeypatch.setattr(svc.experiments, "judge_report", judge_report)
+    try:
+        run = create(svc, ["general-agent"])
+        svc.repo.change(run.id, lambda state: setattr(state, "status", "running"))
+        svc.experiments.freeze(run.id, run.generation)
+        await svc.experiments.run(run.id, run.generation)
+        failed = svc.repo.get(run.id)
+        assert failed.status == "judge_failed"
+        frozen = failed.experiment.frozen
+        assert frozen.acceptanceCheck.id == acceptance.INBOX
+        assert frozen.acceptanceCheck.revision == frozen.mainCommit
+        command(svc, run.id, "retry_judge")
+        final = await wait_until(svc, run.id, lambda state: state.status == "judge_failed")
+        assert final.experiment.frozen == frozen
+        assert judgments == 2
+        assert checks == [(run.id, frozen.mainCommit)]
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            response = await client.get(f"/api/v2/sessions/{run.id}/export")
+            assert response.status_code == 200
+            assert response.json()["session"]["experiment"]["frozen"]["acceptanceCheck"] == frozen.acceptanceCheck.model_dump()
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize(("table", "status", "gap"), [
+    ("| 10:00 | — | Clinic |\n| 10:30 | Q&A | — |", "failed", 30),
+    ("| 10:00 | Q&A | Clinic |", "passed", 0),
+    ("| 10:00 | Clinic | Q&A |", "failed", None),
+])
+def test_workshop_acceptance_checks_feasibility_and_optimality(table, status, gap):
+    artifact = ("| Start | Hall | Lab |\n| --- | --- | --- |\n"
+                "| 09:00 | Intro | — |\n| 09:30 | — | Demo |\n" + table).encode()
+    check = acceptance.workshop_result("frozen-sha", artifact)
+    assert (check.status, check.feasible, check.optimalityGapMinutes) == (status, gap is not None, gap)
+
+
 async def test_custom_travel_experiment_checks_frozen_deliverables_and_retries_judge(store, starter):
     brief = "Make a three-day Bangkok travel plan.\nInclude a downloadable PDF and allow for minimal walking."
     actor = "general-agent"
@@ -246,7 +342,7 @@ async def test_custom_travel_experiment_checks_frozen_deliverables_and_retries_j
         assert final.experiment.frozen == frozen
         assert final.experiment.report.application[0].score == 3
         assert [scorecard.agentId for scorecard in final.experiment.report.agents] == [actor]
-        assert judge_reads[0] == judge_reads[1]
+        assert judge_reads == [judge_reads[0]] * 3
         assert judge_reads[0][1]["content"] == itinerary
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
             url = f"/api/v2/sessions/{run.id}/artifacts/download"
@@ -386,8 +482,11 @@ async def test_all_planners_finish_before_build_and_retry_uses_frozen_snapshot(s
         assert final.status == "completed", final.error
         assert final.experiment.frozen == frozen
         assert final.experiment.report.application[0].score == "not_assessable"
-        assert provider.judge_observed == ["export const tasks = [];\n"] * 2
+        assert provider.judge_observed == ["export const tasks = [];\n"] * 3
         assert final.experiment.judgeAttempts == 2
+        calls = svc.repo.all(sid, "call")
+        assert {call.data["phase"] for call in calls} == {"plan", "build", "judge"}
+        assert {call.data["model"] for call in calls} == {"gpt-6-luna"}
         assert [entry.data["status"] for entry in svc.repo.all(sid, "assessment")] == ["started", "failed", "started", "completed"]
     finally:
         await svc.close()
@@ -403,7 +502,9 @@ async def test_luna_build_replays_complete_exchanges_beyond_old_history_limit(st
     provider.catalog = SimpleNamespace(models=[SimpleNamespace(id="gpt-6-luna", provider="openai")])
     svc = HarnessService(store, provider)
     try:
-        sid = create(svc, ["general-agent"]).id
+        sid = svc.experiments.create(ExperimentConfig(
+            problemId="todoist", participantIds=["general-agent"], model="gpt-6-luna",
+        )).id
         def start_build(state):
             state.status = "running"
             state.experiment.phase = "build"
@@ -422,10 +523,129 @@ async def test_luna_build_replays_complete_exchanges_beyond_old_history_limit(st
         for message in history:
             runtime.conversation(sid, actor, state.generation, "build", message)
         await runtime.worker(sid, actor, state.generation, "build")
-        assert observed[2:] == history
+        assert "Build handoff" in observed[2]["content"]
+        assert observed[3:] == history
         assert svc.repo.get(sid).workers[0].state == "finished"
         assert svc.repo.all(sid, "call")[0].data["outcome"] == "success"
         assert len(svc.repo.all(sid, "conversation", actor)) > len(history)
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize("route,legacy", [("openrouter", False), ("ollama", False), ("openrouter", True)])
+async def test_preset_build_fits_complete_history_to_admission_budget(store, starter, route, legacy):
+    received = []
+    model = "minimax/minimax-m3.1-flash"
+
+    async def provider(model, messages, **options):
+        received.append(messages)
+        return result(tool("agent_finish", reason="Build checked.", remaining=[]))
+
+    provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=model, provider=route)])
+    svc = HarnessService(store, provider)
+    try:
+        created = svc.experiments.create(ExperimentConfig(
+            problemId="todoist", participantIds=["frontend-engineer"], model=model,
+        ))
+        assert created.engineVersion.endswith(BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + acceptance.VERSION)
+        assert created.promptVersion.endswith(BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + acceptance.VERSION)
+        sid = created.id
+
+        def setup(state):
+            state.status = "running"
+            state.experiment.phase = "build"
+            state.engineVersion = state.engineVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
+            state.promptVersion = state.promptVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
+            if legacy:
+                state.engineVersion = state.engineVersion.removesuffix(BUILD_CONTEXT_VERSION)
+                state.promptVersion = state.promptVersion.removesuffix(BUILD_CONTEXT_VERSION)
+
+        state = svc.repo.change(sid, setup)
+        runtime = svc.experiments
+        actor = "frontend-engineer"
+        history = []
+        for index in range(4):
+            action = tool("workspace_read", path=f"frontend/file-{index}.js")
+            history.extend([
+                {"role": "assistant", "content": "", "tool_calls": [action]},
+                {"role": "tool", "tool_call_id": action["id"], "content": "é" * 1500},
+            ])
+        for message in history:
+            runtime.conversation(sid, actor, state.generation, "build", message)
+
+        await runtime.worker(sid, actor, state.generation, "build")
+        call = svc.repo.all(sid, "call")[0]
+        if legacy:
+            assert not received
+            assert call.data["outcome"] == "CONTEXT_LIMIT"
+        else:
+            assert call.data["outcome"] == "success"
+            assert svc.repo.get(sid).workers[0].state == "finished"
+            sent_history = received[0][2:]
+            assert 0 < len(sent_history) < len(history)
+            assert len(sent_history) % 2 == 0
+            if route == "ollama":
+                assert json.loads(sent_history[-2]["content"])["arguments"]["path"] == "frontend/file-3.js"
+                assert sent_history[-1]["content"].endswith(history[-1]["content"])
+            else:
+                assert sent_history == history[-len(sent_history):]
+        saved = svc.repo.all(sid, "conversation", actor)
+        assert [entry.data["message"] for entry in saved[:len(history)]] == history
+    finally:
+        await svc.close()
+
+
+async def test_preset_build_fits_openrouter_transport_at_the_meter_boundary(store, starter, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    shipped = []
+    finished = tool("agent_finish", reason="Build checked.", remaining=[])
+    model = "minimax/minimax-m3.1-flash"
+
+    async def handler(request):
+        shipped.extend(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "tool_calls", "message": {"role": "assistant", "content": None, "tool_calls": [finished]},
+        }]})
+
+    provider = OpenRouterTransport(transport=httpx.MockTransport(handler))
+    provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=model, provider="openrouter")])
+    svc = HarnessService(store, provider)
+    try:
+        actor = "frontend-engineer"
+        sid = svc.experiments.create(ExperimentConfig(
+            problemId="todoist", participantIds=[actor], model=model,
+        )).id
+
+        def start_build(state):
+            state.status = "running"
+            state.experiment.phase = "build"
+            state.engineVersion = state.engineVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
+            state.promptVersion = state.promptVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
+
+        state = svc.repo.change(sid, start_build)
+        runtime = svc.experiments
+        tools = definitions("build")
+        fixed = runtime.context(sid, actor, state.generation, "build", tools)
+        older = {"role": "assistant", "content": ""}
+        action = tool("spec_read")
+        newest = [
+            {"role": "assistant", "content": "", "tool_calls": [action]},
+            {"role": "tool", "tool_call_id": action["id"], "content": "Newest SPEC."},
+        ]
+        old_schema = {"tools": tools}
+        remaining = CONTEXT_TOKENS - EXPERIMENT_OUTPUT_LIMIT - REASONING_ALLOWANCE - input_estimate(fixed + [older] + newest, old_schema)
+        assert remaining > 0
+        older["content"] = "x" * remaining
+        full = fixed + [older] + newest
+        assert input_estimate(full, old_schema) + EXPERIMENT_OUTPUT_LIMIT + REASONING_ALLOWANCE == CONTEXT_TOKENS
+        assert input_estimate(full, tool_input_format(tools)) + EXPERIMENT_OUTPUT_LIMIT + REASONING_ALLOWANCE > CONTEXT_TOKENS
+        for message in [older, *newest]:
+            runtime.conversation(sid, actor, state.generation, "build", message)
+
+        await runtime.worker(sid, actor, state.generation, "build")
+        assert shipped == fixed + newest
+        assert svc.repo.all(sid, "call")[0].data["outcome"] == "success"
+        assert svc.repo.get(sid).workers[0].state == "finished"
     finally:
         await svc.close()
 
@@ -458,17 +678,103 @@ async def test_judge_reserves_final_call_and_carries_evidence_pages(store, start
         state = svc.repo.change(sid, start_build)
         svc.experiments.freeze(sid, state.generation)
         await svc.experiments.judge(sid, state.generation)
-        assert len(requests) == 4
-        assert all(options["tools"] == definitions("judge") for _, options in requests[:3])
-        assert "tools" not in requests[-1][1]
-        assert "Submit the complete JSON report now" in requests[-1][0][-1]["content"]
-        assert requests[-1][0][-1]["content"].count("commit after 0: end") == 1
+        assert len(requests) == (3 if valid_report else 4)
+        assert all(options["tools"] == definitions("judge") for _, options in requests[:2])
+        assert all("tools" not in options for _, options in requests[2:])
+        first_report = requests[2][0][-1]["content"]
+        assert "Submit the complete JSON report now" in first_report
+        assert first_report.count("commit after 0: end") == 1
         final = svc.repo.get(sid)
         if valid_report:
             assert final.status == "completed" and final.experiment.report
         else:
-            assert final.status == "judge_failed" and "used all 3 evidence calls" in final.error
-            assert svc.repo.all(sid, "assessment")[-1].data["code"] == "JUDGE_CALL_BUDGET"
+            assert final.status == "judge_failed" and "after its 2 evidence calls" in final.error
+            assert "previous draft did not pass validation" in requests[-1][0][-1]["content"]
+            assert svc.repo.all(sid, "assessment")[-1].data["validationIssue"] == "invalid_json"
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+async def test_judge_uses_short_evidence_ids_and_repairs_corrupted_citations(store, starter, monkeypatch, repair_succeeds):
+    monkeypatch.setattr("chorus.harness.experiment.JUDGE_CALL_LIMIT", 4)
+    actor = "general-agent"
+    change_ids = ["change:" + digit * 64 for digit in ("1", "2")]
+    invalid_ids = [change_ids[0][:-9], change_ids[1][:-3] + "abc"]
+    seen = []
+
+    async def provider(model, messages, **options):
+        seen.append(options)
+        number = len(seen)
+        if number == 1:
+            return result(tool("evidence_read", kind="change", after=0, limit=8))
+
+        page, *details = prior_tools(messages)
+        assert [record["id"] for record in page["records"]] == aliases
+        assert page["highWater"] == cutoff
+        if number == 2:
+            return result(tool("evidence_detail", id=aliases[0], offset=0),
+                          tool("evidence_detail", id=f"change:{late.sequence}", offset=0))
+
+        assert json.loads(details[0]["content"])["id"] == aliases[0]
+        assert details[1]["code"] == "NOT_FOUND"
+        assert "tools" not in options
+        if number == 3:
+            criterion = {"score": 4, "explanation": "Published and verified the handoff.", "evidenceIds": [invalid_ids[0]]}
+            return result(content=json.dumps({
+                "summary": "Published the agreed handoff.",
+                "application": [criterion] * 5,
+                "agents": [{"agentId": actor, "criteria": [dict(criterion, evidenceIds=[invalid_ids[1], aliases[0]])] * 5}],
+                "collaboration": [dict(criterion, evidenceIds=invalid_ids)] * 5,
+                "missingWork": [],
+            }))
+
+        assert number == 4
+        instruction = messages[-1]["content"]
+        repair = json.loads(instruction.splitlines()[-1])
+        assert [entry["invalidId"] for entry in repair] == invalid_ids
+        replacements = aliases if repair_succeeds else [aliases[0], f"change:{late.sequence}"]
+        return result(content=json.dumps(replacements))
+
+    svc = HarnessService(store, provider)
+    try:
+        sid = svc.experiments.create(ExperimentConfig(
+            problemId="other", customStatement="Write a handoff checklist.", participantIds=[actor],
+        )).id
+
+        def start_build(state):
+            state.status = "running"
+            state.experiment.phase = "build"
+
+        state = svc.repo.change(sid, start_build, records=[
+            event("change", actor, {"reason": reason, "markdown": "Checklist"}, id=record_id)
+            for reason, record_id in zip(("Publish the plan.", "Verify the final checklist."), change_ids)
+        ])
+        svc.experiments.freeze(sid, state.generation)
+        cutoff = svc.repo.get(sid).frozenSequence
+        changes = svc.repo.all(sid, "change")
+        aliases = [f"change:{record.sequence}" for record in changes]
+        late = svc.repo.append(sid, "change", actor, 0, {"reason": "Unfrozen change."})
+
+        await svc.experiments.judge(sid, state.generation)
+
+        final = svc.repo.get(sid)
+        assert len(seen) == 4
+        calls = svc.repo.all(sid, "call")
+        assert len(calls) == 4
+        assert all(call.data["promptVersion"].endswith("+judge-finalization-v2") for call in calls)
+        if repair_succeeds:
+            assert final.status == "completed", final.error
+            report = final.experiment.report
+            assert report.summary == "Published the agreed handoff."
+            assert report.application[0].evidenceIds == [change_ids[0]]
+            assert report.collaboration[0].evidenceIds == change_ids
+            assert report.agents[0].criteria[0].evidenceIds == change_ids[::-1]
+            assert report.agents[0].criteria[0].score == 4
+        else:
+            assert final.status == "judge_failed"
+            assert final.experiment.report is None
+            assert svc.repo.all(sid, "assessment")[-1].data["code"] == "JUDGE_INVALID_REPORT"
     finally:
         await svc.close()
 
@@ -480,23 +786,37 @@ async def test_judge_resolves_only_matching_frozen_citation_aliases(store, start
     svc = HarnessService(store, provider)
     try:
         actor = "general-agent"
-        sid = create(svc, [actor]).id
+        sid = svc.experiments.create(ExperimentConfig(
+            problemId="other", customStatement="Write a short handoff checklist.", participantIds=[actor],
+        )).id
+
         def start_build(state):
             state.status = "running"
             state.experiment.phase = "build"
 
-        state = svc.repo.change(sid, start_build, records=[event("board", actor, {"text": "Agreed on scope."})])
+        state = svc.repo.change(sid, start_build, records=[
+            event("board", actor, {"text": "Agreed on scope."}),
+            event("conversation", actor, {"phase": "build", "message": {"role": "assistant", "content": "Checked the format."}}),
+            event("conversation", actor, {"phase": "build", "message": {"role": "assistant", "content": "Verified the word count."}}),
+        ])
         svc.experiments.freeze(sid, state.generation)
         before = svc.repo.all(sid, "board")[0]
+        conversation_ids = [record.id for record in svc.repo.all(sid, "conversation")]
         after = svc.repo.append(sid, "board", actor, 0, {"text": "Late evidence."})
+        late_conversation = svc.repo.append(sid, "conversation", actor, 0, {"phase": "judge"})
+        other_session = create(svc, [actor]).id
+        other_conversation = svc.repo.append(other_session, "conversation", actor, 0, {"phase": "build"})
         state = svc.repo.get(sid)
         assert before.sequence <= state.frozenSequence < after.sequence
         criterion = {"score": "not_assessable", "explanation": "No observation.", "evidenceIds": []}
 
-        def payload(evidence_ids):
+        def payload(evidence_ids, *, handoff_ids=None):
+            handoff = criterion
+            if handoff_ids:
+                handoff = {"score": 3, "explanation": "The agent checked the checklist.", "evidenceIds": handoff_ids}
             return json.dumps({
                 "summary": "Inspected the frozen project.", "application": [criterion] * 5,
-                "agents": [{"agentId": actor, "criteria": [criterion] * 5}],
+                "agents": [{"agentId": actor, "criteria": [criterion] * 3 + [handoff, criterion]}],
                 "collaboration": [dict(criterion, evidenceIds=evidence_ids)] + [criterion] * 4,
                 "missingWork": [],
             })
@@ -506,18 +826,31 @@ async def test_judge_resolves_only_matching_frozen_citation_aliases(store, start
         for alias in (f"change:{before.sequence}", f"board:{after.sequence}", "board:99999"):
             with pytest.raises(ValueError, match="invalid evidence citation"):
                 svc.experiments.validate_report(state, [actor], payload([alias]))
+        for alias in (
+            f"board:{conversation_ids[0]}",
+            f"conversation:{late_conversation.id}",
+            f"conversation:{other_conversation.id}",
+            f"conversation:{uuid4()}",
+        ):
+            with pytest.raises(ValueError, match="invalid evidence citation"):
+                svc.experiments.validate_report(state, [actor], payload([], handoff_ids=[alias]))
 
         def mark_failed(current):
             current.status = "judge_failed"
             current.experiment.judgeAttempts = 1
 
-        draft = svc.repo.append(sid, "output", "judge", 0, {"message": {"content": payload([f"board:{before.sequence}"])}})
+        handoff_ids = [f"conversation:{record_id}" for record_id in conversation_ids] + conversation_ids[:1]
+        content = payload([f"board:{before.sequence}"], handoff_ids=handoff_ids)
+        report = svc.experiments.validate_report(state, [actor], content)
+        assert report.agents[0].criteria[3].evidenceIds == conversation_ids
+        draft = svc.repo.append(sid, "output", "judge", 0, {"message": {"content": content}})
         svc.repo.append(sid, "output", "judge", 0, {"message": {"content": payload([f"board:{after.sequence}"])}})
         svc.repo.change(sid, mark_failed)
         command(svc, sid, "retry_judge")
         final = await wait_until(svc, sid, lambda current: current.status != "reviewing")
         assert final.status == "completed"
         assert final.experiment.report.collaboration[0].evidenceIds == [before.id]
+        assert final.experiment.report.agents[0].criteria[3].evidenceIds == conversation_ids
         assert svc.repo.all(sid, "assessment")[-1].data["reusedDraftId"] == draft.id
         assert svc.repo.all(sid, "call") == []
     finally:
@@ -646,6 +979,264 @@ async def test_resume_retries_only_unfinished_planners(store, starter):
         assert [item.agentId for item in built.experiment.planningCompletions] == PARTICIPANTS[:2]
         assert plan_calls == {"general-agent": 1, "frontend-engineer": 2}
     finally:
+        await svc.close()
+
+
+async def test_app_plan_guard_stops_repeated_pages_and_resumes_unfinished_planner(store, starter, monkeypatch):
+    monkeypatch.setenv("CHORUS_APP_PLAN_REPEAT_LIMIT", "3")
+    participants = [*PARTICIPANTS, "technical-architect", "designer", "qa-engineer"]
+    allow_qa = asyncio.Event()
+    plan_calls = {}
+    resume_qa = False
+
+    async def provider(model, messages, **options):
+        phase = options["phase"]
+        if phase == "judge":
+            return result(content="No report.")
+        if phase == "build":
+            return result(tool("agent_finish", reason="No further work.", remaining=[]))
+        actor = re.search(r"Your identifier is ([a-z-]+)\.", messages[0]["content"])[1]
+        index = plan_calls.get(actor, 0)
+        plan_calls[actor] = index + 1
+        if actor == "general-agent":
+            return result(*(tool("board_write", text=f"This is planning note {number}.") for number in range(3)),
+                          tool("spec_edit", section="product", taskOwner="", markdown="Plan survives resume.",
+                               revision=0, reason="Set the plan.", verification=""), tool("plan_complete"))
+        if actor != "qa-engineer" or resume_qa:
+            return result(tool("plan_complete"))
+        await allow_qa.wait()
+        notes = svc.repo.all(sid, "board")
+        reads = [tool("board_read", after=after, limit=1) for after in (0, notes[0].sequence, notes[1].sequence)]
+        reads.extend([tool("spec_read"), tool("spec_section_read", taskOwner="", offset=0)])
+        return result(reads[index % len(reads)])
+
+    svc = HarnessService(store, provider)
+    try:
+        created = create(svc, participants)
+        sid = created.id
+        def use_old_guard(state):
+            state.engineVersion = state.engineVersion.replace(APP_PLAN_VERSION, "+plan-guard-v1")
+            state.promptVersion = state.promptVersion.replace(APP_PLAN_VERSION, "+plan-guard-v1")
+        created = svc.repo.change(sid, use_old_guard)
+        assert created.engineVersion.endswith(
+            "+plan-guard-v1" + BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + app_coordination.VERSION + acceptance.VERSION
+        )
+        assert created.experiment.appPlanLimits.repeatedReadCalls == 3
+        command(svc, sid, "start")
+        await wait_until(svc, sid, lambda s: len(s.experiment.planningCompletions) == 5)
+        allow_qa.set()
+        paused = await wait_until(svc, sid, lambda s: s.status == "paused")
+        assert paused.experiment.phase == "plan"
+        assert "QA engineer" in paused.error
+        assert plan_calls["qa-engineer"] == 8
+        stopped = svc.get_worker(paused, "qa-engineer")
+        assert stopped.state == "paused"
+        assert stopped.planningStop.reason == "repeated_reads"
+        assert stopped.planningStop.calls == 8
+        assert stopped.planningStop.lastProgressAt
+        record = svc.repo.all(sid, "activity", "qa-engineer")[-1]
+        assert record.data["status"] == "planning_stopped" and record.data["calls"] == 8
+        assert "recoveryCalls" not in record.data
+        assert "Plan survives resume." in paused.canvas
+        assert not svc.repo.all(sid, "assessment")
+
+        resume_qa = True
+        command(svc, sid, "resume")
+        built = await wait_until(svc, sid, lambda s: s.experiment.phase != "plan")
+        assert svc.get_worker(built, "qa-engineer").planningStop is None
+        assert "Plan survives resume." in built.canvas
+        assert plan_calls == {actor: 9 if actor == "qa-engineer" else 1 for actor in participants}
+    finally:
+        allow_qa.set()
+        await svc.close()
+
+
+def test_build_guard_bounds_nonproductive_calls_without_repeated_reads(monkeypatch):
+    monkeypatch.setattr("chorus.harness.build_guard.NO_PROGRESS_LIMIT", 3)
+    monkeypatch.setattr("chorus.harness.build_guard.RECOVERY_CALL_LIMIT", 2)
+    guard = BuildGuard(("assigned", "base"), "2026-11-30T10:00:00+00:00")
+    for index in range(4):
+        assert guard.observe(("assigned", "base"), [
+            ("workspace_write", "{}", {"error": f"Different error {index}"}),
+        ]) is None
+    stop = guard.observe(("assigned", "base"), [])
+    assert (stop.reason, stop.calls, stop.recoveryCalls) == ("no_progress", 5, 2)
+
+
+async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_changes(store, starter, monkeypatch):
+    monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 3)
+    monkeypatch.setattr("chorus.harness.build_guard.NO_PROGRESS_LIMIT", 8)
+    monkeypatch.setattr("chorus.harness.build_guard.RECOVERY_CALL_LIMIT", 2)
+    merged = asyncio.Event()
+    published = {}
+    progressing = {}
+    calls = {actor: 0 for actor in PARTICIPANTS}
+    resumed = False
+
+    async def provider(model, messages, **options):
+        phase = options["phase"]
+        if phase == "judge":
+            return result(content="No judge report for this fixture.")
+        actor = re.search(r"Your identifier is ([a-z-]+)\.", messages[0]["content"])[1]
+        if phase == "plan":
+            return result(tool("plan_complete"))
+        calls[actor] += 1
+        checkpoint = next(m["content"] for m in messages if m["content"].startswith("Build handoff"))
+        recovering = "Build recovery:" in checkpoint
+        if actor == "general-agent":
+            if resumed:
+                return result(tool("agent_finish", reason="No work assigned.", remaining=[]))
+            return result(tool("spec_read"))
+        if actor == "frontend-engineer":
+            if recovering and actor not in progressing:
+                assert not prior_tools(messages)
+                progressing[actor] = "write"
+                return result(tool("workspace_write", path="frontend/tasks.js", content="export const view = []"),
+                              tool("git_commit", message="Add task view"),
+                              tool("pr_open", description="Add task view.", tasks=[]))
+            if progressing.get(actor) == "write":
+                assert "Build recovery:" not in checkpoint
+                request = next(row for row in prior_tools(messages) if row.get("status") == "open")
+                progressing[actor] = "merge"
+                return result(tool("pr_merge", id=request["id"]))
+            if progressing.get(actor) == "merge":
+                merged.set()
+                return result(tool("agent_finish", reason="Merged the task view.", remaining=[]))
+            return result(tool("spec_read"))
+
+        await merged.wait()
+        if resumed:
+            if not progressing.get(actor):
+                assert published[actor] in checkpoint and "backend/notes.md" in checkpoint
+                progressing[actor] = "done"
+                return result(tool("pr_merge", id=published[actor]),
+                              tool("git_commit", message="Add worktree notes"),
+                              tool("pr_open", description="Add worktree notes.", tasks=[]))
+            request = next(row for row in reversed(prior_tools(messages)) if row.get("status") == "open")
+            return result(tool("pr_merge", id=request["id"]),
+                          tool("agent_finish", reason="Merged the API and notes.", remaining=[]))
+        if actor not in published:
+            opened = next((row for row in prior_tools(messages) if row.get("status") == "open"), None)
+            if not opened:
+                return result(tool("workspace_write", path="backend/api.js", content="export const tasks = []"),
+                              tool("git_commit", message="Add API draft"),
+                              tool("pr_open", description="Add API draft.", tasks=[]))
+            published[actor] = opened["id"]
+            return result(tool("workspace_write", path="backend/notes.md", content="Uncommitted notes"),
+                          tool("agent_finish", reason="Try to finish early.", remaining=[]))
+        if recovering:
+            assert published[actor] in checkpoint and "backend/notes.md" in checkpoint
+            return result(tool("agent_status", task="Integrate API draft", status="blocked", reason="Need review for the API."))
+        return result(tool("spec_read"))
+
+    svc = HarnessService(store, provider)
+    try:
+        sid = create(svc).id
+        command(svc, sid, "start")
+        paused = await wait_until(svc, sid, lambda state: state.status == "paused")
+        assert paused.experiment.phase == "build"
+        assert paused.experiment.frozen is None
+        assert "Worktrees and pull requests are saved" in paused.error
+        stalled = svc.get_worker(paused, "general-agent").buildStop
+        assert (stalled.reason, stalled.calls, stalled.recoveryCalls) == ("repeated_reads", 6, 2)
+        backend = svc.get_worker(paused, "backend-engineer")
+        assert backend.buildStop.reason == "reported_blocker"
+        assert backend.reason == "Need review for the API."
+        assert svc.get_worker(paused, "frontend-engineer").state == "finished"
+        private = svc.experiments.git.submission_status(sid, "backend-engineer")
+        assert private["unmergedCommits"] and private["changes"] == ["?? backend/notes.md"]
+        assert [row.data["id"] for row in svc.repo.all(sid, "pr", "backend-engineer")] == [published["backend-engineer"]]
+        assert any(row.data.get("result", {}).get("code") == "WORK_NOT_SUBMITTED"
+                   for row in svc.repo.all(sid, "tool", "backend-engineer"))
+        assert [row.data.get("status") for row in svc.repo.all(sid, "activity", "general-agent")].count("build_stopped") == 1
+        completed_calls = calls["frontend-engineer"]
+
+        resumed = True
+        command(svc, sid, "resume")
+        final = await wait_until(svc, sid, lambda state: state.status in {"completed", "judge_failed"})
+        assert calls["frontend-engineer"] == completed_calls
+        assert all(worker.state == "finished" and worker.buildStop is None for worker in final.workers)
+        assert final.experiment.frozen.mainCommit == final.experiment.repository.mainCommit
+        final_root = Path(final.experiment.repository.path)
+        assert (final_root / "frontend/tasks.js").is_file()
+        assert (final_root / "backend/api.js").is_file()
+        assert (final_root / "backend/notes.md").read_text() == "Uncommitted notes"
+    finally:
+        merged.set()
+        await svc.close()
+
+
+async def test_app_plan_guard_enforces_a_pinned_call_limit_without_duplicate_reads(store, starter, monkeypatch):
+    monkeypatch.setenv("CHORUS_APP_PLAN_CALL_LIMIT", "2")
+    calls = 0
+
+    async def provider(model, messages, **options):
+        nonlocal calls
+        calls += 1
+        return result(tool("board_write", text=f"New planning evidence {calls}."))
+
+    svc = HarnessService(store, provider)
+    try:
+        created = create(svc, ["general-agent"])
+        assert created.experiment.appPlanLimits.callsPerAttempt == 2
+        command(svc, created.id, "start")
+        paused = await wait_until(svc, created.id, lambda s: s.status == "paused")
+        assert paused.boardCount == calls == 2
+        assert paused.workers[0].planningStop.reason == "call_limit"
+        assert paused.workers[0].planningStop.repeatedReadCalls == 0
+        assert len(svc.repo.all(created.id, "call")) == 2
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize("active_phase", ["plan", "build"])
+async def test_app_pause_and_resume_preserve_plan_and_fence_late_responses(store, starter, active_phase):
+    dispatched = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+    wrote_plan = False
+
+    async def provider(model, messages, **options):
+        nonlocal wrote_plan
+        phase = options["phase"]
+        if phase == "judge":
+            return result(content="No report.")
+        if phase == "plan" and not wrote_plan:
+            wrote_plan = True
+            return result(tool("spec_edit", section="product", taskOwner="", markdown="Published plan.", revision=0,
+                               reason="Set the plan.", verification=""))
+        if phase == active_phase and not dispatched.is_set():
+            dispatched.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+                return result(tool("spec_edit", section="product", taskOwner="", markdown="Late edit.", revision=1,
+                                   reason="Late provider response.", verification=""))
+        return (result(tool("plan_complete")) if phase == "plan"
+                else result(tool("agent_finish", reason="Done building.", remaining=[])))
+
+    svc = HarnessService(store, provider)
+    try:
+        sid = create(svc, ["general-agent"]).id
+        command(svc, sid, "start")
+        await asyncio.wait_for(dispatched.wait(), 3)
+        original_task = svc.experiments.tasks[sid]
+        paused = command(svc, sid, "pause")
+        assert paused.status == "paused" and paused.experiment.phase == active_phase
+        assert paused.canvasVersion == 1 and "Published plan." in paused.canvas
+        await asyncio.wait_for(cancelled.wait(), 3)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(original_task, return_exceptions=True), 3)
+        assert svc.repo.all(sid, "call")[-1].data["outcome"] == "cancelled"
+        assert len(svc.repo.all(sid, "change")) == 1
+        command(svc, sid, "resume")
+        finished = await wait_until(svc, sid, lambda s: s.status == "judge_failed")
+        assert finished.canvasVersion == 1 and "Late edit." not in finished.canvas
+        assert [entry.data["action"] for entry in svc.repo.all(sid, "command")] == ["start", "pause", "resume"]
+    finally:
+        release.set()
         await svc.close()
 
 

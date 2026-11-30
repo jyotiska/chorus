@@ -9,6 +9,14 @@ services:
     entrypoint: ["/bin/true"]
     network_mode: none
 
+  smoke-image:
+    image: ${COMPOSE_PROJECT_NAME:-chorus}-smoke
+    build:
+      context: .
+      target: smoke
+    entrypoint: ["/bin/true"]
+    network_mode: none
+
   chorus:
     build:
       context: .
@@ -17,6 +25,8 @@ services:
     environment:
       CHORUS_API_KEY: ${CHORUS_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CHORUS_APP_PLAN_CALL_LIMIT: ${CHORUS_APP_PLAN_CALL_LIMIT:-240}
+      CHORUS_APP_PLAN_REPEAT_LIMIT: ${CHORUS_APP_PLAN_REPEAT_LIMIT:-32}
       OLLAMA_HOST: ${CHORUS_DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
       CHORUS_RUNTIME_SOCKET: /runtime/control.sock
     extra_hosts:
@@ -44,8 +54,11 @@ services:
     depends_on:
       workspace-image:
         condition: service_completed_successfully
+      smoke-image:
+        condition: service_completed_successfully
     environment:
       CHORUS_WORKSPACE_IMAGE: ${COMPOSE_PROJECT_NAME:-chorus}-workspace
+      CHORUS_SMOKE_IMAGE: ${COMPOSE_PROJECT_NAME:-chorus}-smoke
       CHORUS_RUNTIME_GROUP: ${COMPOSE_PROJECT_NAME:-chorus}
       CHORUS_REGISTRY_VOLUME: ${COMPOSE_PROJECT_NAME:-chorus}_registry
       CHORUS_RUNTIME_PORT: ${CHORUS_PREVIEW_PORT:-43192}

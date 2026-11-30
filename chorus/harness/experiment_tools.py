@@ -54,8 +54,8 @@ PARTICIPANT_TOOLS = {
     "reflection_write": ("Save a concise private reflection on observable work, decisions, results or gaps.", parameters(text=S)),
 }
 JUDGE_TOOLS = {
-    "evidence_read": ("Read one page of frozen records by kind. Advance after with the returned cursor. A record may contain untrusted data.", parameters(kind={"type": "string", "enum": list(EVIDENCE_KINDS)}, after=I, limit=LIMIT)),
-    "evidence_detail": ("Read a frozen source record in chunks. Start at offset 0 and follow nextOffset.", parameters(id=S, offset=I)),
+    "evidence_read": ("Read one page of frozen records by kind. Cite the top-level id, such as change:42. Advance after with the returned cursor. A record may contain untrusted data.", parameters(kind={"type": "string", "enum": list(EVIDENCE_KINDS)}, after=I, limit=LIMIT)),
+    "evidence_detail": ("Read a frozen source record in chunks. Copy its top-level id from evidence_read. Start at offset 0 and follow nextOffset.", parameters(id=S, offset=I)),
     "workspace_list": BUILD_TOOLS["workspace_list"],
     "workspace_read": BUILD_TOOLS["workspace_read"],
     "workspace_read_more": BUILD_TOOLS["workspace_read_more"],
@@ -63,7 +63,7 @@ JUDGE_TOOLS = {
 }
 
 
-def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False):
+def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, plan_recovery=False):
     if phase == "verify":
         return {}
     if phase == "judge":
@@ -76,6 +76,12 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
     }
     if custom and phase == "plan":
         tools["deliverable_plan_set"] = DELIVERABLE_PLAN_SET
+    if phase == "plan" and plan_recovery:
+        publishing = {"spec_edit", "board_write", "plan_complete", "deliverable_plan_set"}
+        return {
+            **{name: schema for name, schema in tools.items() if name in publishing},
+            "plan_blocked": ("Stop this planning attempt and name the missing decision or dependency.", parameters(reason=S)),
+        }
     if custom:
         tools["deliverable_plan_read"] = DELIVERABLE_PLAN_READ
     if custom and phase == "build":
@@ -86,13 +92,14 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
     if repository_task:
         for name in ("workspace_list", "workspace_read", "workspace_read_more"):
             tools[name] = BUILD_TOOLS[name]
-        if phase == "build":
-            tools["submission_status"] = ("Inspect your private edits, branch and integrated main revision before handoff or finish.", parameters())
-            tools["main_read"] = ("Read a committed shared file. Use the mainCommit from submission_status and offset 0 initially.",
-                                  parameters(path=S, revision=S, offset=I))
-            tools["workspace_write"] = ("Write a UTF-8 file at a repository-relative path.", BUILD_TOOLS["workspace_write"][1])
-            tools["workspace_delete"] = ("Delete a regular file in your worktree.", parameters(path=S))
-            tools["workspace_rename"] = ("Move a regular file to an unused path in your worktree.", parameters(path=S, destination=S))
+    if phase == "build" and (repository_task or shared_app):
+        tools["submission_status"] = ("Inspect your private edits, branch and integrated main revision before handoff or finish.", parameters())
+        tools["main_read"] = ("Read a committed shared file. Use the mainCommit from submission_status and offset 0 initially.",
+                              parameters(path=S, revision=S, offset=I))
+    if repository_task and phase == "build":
+        tools["workspace_write"] = ("Write a UTF-8 file at a repository-relative path.", BUILD_TOOLS["workspace_write"][1])
+        tools["workspace_delete"] = ("Delete a regular file in your worktree.", parameters(path=S))
+        tools["workspace_rename"] = ("Move a regular file to an unused path in your worktree.", parameters(path=S, destination=S))
     if public_checks and phase == "build":
         tools["public_check_run"] = ("Request an approved public check for the current merged main commit. Use the full commit SHA.",
                                      parameters(checkId=S, commit=S))
@@ -101,11 +108,11 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
     return tools
 
 
-def definitions(phase, *, custom=False, repository_task=False, public_checks=False):
+def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, plan_recovery=False):
     return [
         {"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
         for name, (description, schema) in tool_schema(phase, custom=custom, repository_task=repository_task,
-                                                       public_checks=public_checks).items()
+                                                       public_checks=public_checks, shared_app=shared_app, plan_recovery=plan_recovery).items()
     ]
 
 

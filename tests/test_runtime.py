@@ -1,3 +1,5 @@
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -5,6 +7,7 @@ import httpx
 import pytest
 
 from chorus.harness.models import WorkspaceAction
+from chorus.runtime import controller
 from chorus.runtime.service import RuntimeService
 from chorus.services.errors import ChorusError
 
@@ -55,3 +58,80 @@ async def test_source_install_and_sessions_without_repositories_have_no_runtime(
     repo.get.return_value = SimpleNamespace(experiment=None)
     with pytest.raises(ChorusError, match="no application repository"):
         await runtime.status("benchmark")
+
+
+@pytest.mark.parametrize(("method", "action"), [
+    ("inbox_smoke", "inbox-smoke"),
+    ("notion_smoke", "notion-smoke"),
+    ("startup_smoke", "startup-smoke"),
+    ("typeform_smoke", "typeform-smoke"),
+])
+async def test_smoke_sends_frozen_archive_to_a_separate_runner(method, action):
+    revision = "b" * 40
+    snapshot = Mock(return_value=b"frozen archive")
+    repo = Mock()
+    repo.get.return_value = harness_state(main="c" * 40)
+    harness = SimpleNamespace(repo=repo, experiments=SimpleNamespace(git=SimpleNamespace(runtime_snapshot=snapshot)))
+    runtime = RuntimeService(harness)
+    verdict = {"revision": revision, "status": "passed", "detail": "The check passed."}
+
+    def mock_controller(request):
+        assert request.method == "POST"
+        assert request.url.path == f"/workspaces/exp/{action}"
+        assert request.headers["X-Chorus-Revision"] == revision
+        assert request.content == b"frozen archive"
+        return httpx.Response(200, json=verdict)
+
+    runtime.controller = httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(mock_controller))
+    try:
+        assert await getattr(runtime, method)("exp", revision) == verdict
+        snapshot.assert_called_once_with("exp", revision)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("backend_stops", [False, True])
+async def test_startup_smoke_uses_regular_workspace_and_detects_a_service_exit(monkeypatch, backend_stops):
+    monkeypatch.setenv("CHORUS_RUNTIME_GROUP", "chorus-test")
+    monkeypatch.setenv("CHORUS_WORKSPACE_IMAGE", "regular-runner")
+    monkeypatch.setenv("CHORUS_REGISTRY_VOLUME", "test-registry")
+    monkeypatch.setenv("CHORUS_RUNTIME_ORIGINS", "http://127.0.0.1:43189")
+    revision = "c" * 40
+    events = []
+
+    class Workspace:
+        def __init__(self, workspace_revision, port):
+            assert workspace_revision == revision
+            self.jobs = {}
+
+        async def create(self, archive, image, group, registry):
+            assert (archive, image) == (b"exact revision", "regular-runner")
+            events.append("create")
+
+        async def start_service(self, role, port):
+            events.append((role, port))
+            self.jobs[role] = (asyncio.get_running_loop().create_future(), None)
+            if role == "frontend" and backend_stops:
+                self.jobs["backend"][0].set_result(1)
+
+        async def close(self):
+            events.append("close")
+            for job, _ in self.jobs.values():
+                if not job.done():
+                    job.cancel()
+
+    async def unexpected_browser(*args, **kwargs):
+        pytest.fail("Startup-only smoke started Chromium")
+
+    async def read():
+        return b"exact revision"
+
+    monkeypatch.setattr(controller, "Workspace", Workspace)
+    monkeypatch.setattr(controller, "docker", unexpected_browser)
+    request = SimpleNamespace(headers={"X-Chorus-Revision": revision}, read=read)
+    response = await controller.Controller().smoke(request, "startup-smoke")
+    result = json.loads(response.text)
+    assert result["revision"] == revision
+    assert result["status"] == ("failed" if backend_stops else "passed")
+    assert result["detail"].startswith("The backend exited" if backend_stops else "Startup only.")
+    assert events == ["create", ("backend", 3001), ("frontend", 3000), "close"]

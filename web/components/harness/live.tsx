@@ -71,6 +71,8 @@ export function LiveWorkspace({
   else if (snapshot.verification) outcome = `Solution ${snapshot.verification.status}`;
   const active =
     snapshot.status === "running" || snapshot.status === "reviewing";
+  const canPauseExperiment = snapshot.status === "running" && !deepswe &&
+    (experiment?.phase === "plan" || experiment?.phase === "build");
   const canKill = experiment &&
     (active || ["paused", "judge_failed", "verify_failed"].includes(snapshot.status));
   const [tab, setTab] = useState<Tab>(() => (finished ? "Results" : "Board"));
@@ -236,6 +238,9 @@ export function LiveWorkspace({
             {!experiment && !finished && !snapshot.endedEarly && (
               <DropdownMenuItem disabled={busy} onClick={() => void act("stop")}>Stop and evaluate</DropdownMenuItem>
             )}
+            {canPauseExperiment && (
+              <DropdownMenuItem disabled={busy} onClick={() => void act("pause")}><Pause /> Pause experiment</DropdownMenuItem>
+            )}
             {canKill && <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => { confirmKill.current = true; }}>
               <CircleStop /> Kill experiment
             </DropdownMenuItem>}
@@ -247,6 +252,7 @@ export function LiveWorkspace({
   const commands: Command[] = [
     ...(snapshot.status === "ready" ? [{ id: "start", group: "Run", label: deepswe ? "Start DeepSWE run" : experiment ? "Start experiment" : "Start session", icon: <Play />, disabled: busy, run: () => void act("start") }] : []),
     ...(active && !experiment ? [{ id: "pause", group: "Run", label: "Pause", icon: <Pause />, disabled: busy, run: () => void act("pause") }] : []),
+    ...(canPauseExperiment ? [{ id: "pause", group: "Run", label: "Pause experiment", icon: <Pause />, disabled: busy, run: () => void act("pause") }] : []),
     ...(snapshot.status === "paused" ? [{ id: "resume", group: "Run", label: "Resume", icon: <Play />, disabled: busy, run: () => void act("resume") }] : []),
     ...(experiment && snapshot.status === "judge_failed" ? [{ id: "retry-judge", group: "Run", label: "Retry judge", disabled: busy, run: () => void act("retry_judge") }] : []),
     { id: "copy", group: "Run", label: "Copy session link", icon: <LinkIcon />, run: () => void copy() },

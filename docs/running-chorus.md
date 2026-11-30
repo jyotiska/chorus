@@ -72,6 +72,16 @@ The [Chorus Web guide](../web/README.md#follow-the-work) covers the Board, task 
 
 Experiment tools let agents write and inspect code. To check the generated app yourself, start Chorus with Compose, open **Browser**, and select **Run**. To run custom commands, use **Terminal**. Both use a temporary copy of the pinned commit. [Run and inspect a generated app](../web/README.md#run-the-generated-app)
 
+New Todoist experiments run an isolated Chromium check before judging. The Compose controller starts the frontend and backend from the committed files on frozen main in a fresh workspace. It opens Inbox, creates a task, checks that the server accepted it, and looks for the same task in Inbox after reloading. The check and its commit appear in **Results** and the complete session export, including when the model judge fails. A runner that cannot produce a verdict records **Unavailable**.
+
+New Notion experiments use the same isolated browser workspace to create and edit a page, then reload and reopen it to verify the title and content. New Linear experiments verify that both committed services start and stay running through the startup check. The Linear task and board workflow needs a separate check.
+
+New Typeform runs pin `+acceptance-v2`. Chromium enters a synthetic owner ID when the builder asks for one, creates and publishes a form with one required question, submits an answer through the local respondent link, and checks that the creator can see the exact answer. The checker supports both separate and combined creation and publishing. Typeform sessions pinned to `+acceptance-v1` retain their startup verdicts.
+
+The original workshop scheduling brief and its saved role variants also have an acceptance check. Chorus reads the committed schedule table and computes the earliest feasible finish from the original constraints. The model judge evaluates the accompanying rationale. Judge retries retain the saved acceptance verdict for the frozen revision.
+
+New app and custom experiment exports record Git integration at freeze. The exported evidence includes the main worktree status, each worker's branch tip, the count of commits outside frozen main, tracked and untracked changes, and pending sync. Unavailable inspection is recorded as null. Final PR disposition comes from the latest lifecycle record through the frozen evidence boundary.
+
 ## Enable agent-requested public checks
 
 In a source installation with Docker, set `CHORUS_PUBLIC_CHECK_PROFILE` in `.env` to the absolute path of a reviewed local TOML file. Use a locally available image pinned by digest for the chosen platform. It needs `/bin/sh`, `sleep`, `tar`, and the check tools and dependencies. Commands run as UID 1000 from `/workspace`, a writable copy of the committed repository. Prepare dependencies in the image for offline use.
@@ -133,7 +143,7 @@ The active API is `/api/v2`:
 
 - `GET /experiments/catalog` returns the four app briefs and ten agent roles.
 - `POST /experiments` creates an app experiment with selected participants and model choices.
-- `GET /catalog` returns the 50 personas, five problems, model availability, and Luna default.
+- `GET /catalog` returns the 50 personas, five problems, model availability, and the default model.
 - `POST /sessions` accepts `problemId`, `participantIds`, `model`, `maxTurnsPerAgent`, `judgeEnabled`, optional `adversaryIds`, and bounded execution settings.
 - `GET /sessions` lists new sessions; `GET /sessions/{id}` returns authoritative state.
 - `POST /sessions/{id}/commands` accepts a unique command ID, expected revision, and an action. Benchmark runs use start/pause/resume/stop; app experiments also use kill and retry_judge.
@@ -156,6 +166,18 @@ SQLite migration 3 creates harness tables alongside historical sessions. UTC tim
 Every dispatched attempt records tokens, cache use/utilization, provider-call latency, outcome, and cost independently of publication. Unknown values stay unknown. Cache percentages use token-weighted covered input and include cached tokens in input. Provider-reported cost takes precedence over estimates. Each OpenAI call records the configured reasoning effort and its Standard short-context rate snapshot. Chorus uses `none` for Luna and `low` for Terra and Sol. Exact-route overrides use `CHORUS_RATES_JSON` with input/output/cached/cacheWrite USD per million token rates plus date/source. Local API charge is zero, with hardware cost unmeasured. [Luna rates](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Terra rates](https://developers.openai.com/api/docs/models/gpt-6.1-terra) · [Sol rates and reasoning](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 
 `CHORUS_CLOUD_CONCURRENCY` defaults to four; `CHORUS_LOCAL_CONCURRENCY` to one. These limit active provider requests, not agent turn order. `CHORUS_OPENAI_CACHE_MODE` retains implicit/explicit/disabled controls. `CHORUS_DB` changes the database path. Old `CHORUS_CATALOG` applies only to the archive engine; the harness uses its packaged versioned catalog.
+
+New app experiments pin two positive integer settings for each planner's attempt. `CHORUS_APP_PLAN_CALL_LIMIT` defaults to 240 model calls and `CHORUS_APP_PLAN_REPEAT_LIMIT` defaults to 32 consecutive calls returning previously read planning evidence. New SPEC or Board evidence and peer planning completions reset the repeated-read count. A planner that reaches a guard appears under **Participants → Needs attention** with the reason, call count, and time of the last new evidence. When the other planners finish, the run pauses. **Resume** gives unfinished planners another attempt with the same saved limits.
+
+New app runs carry the `+plan-guard-v2` engine and prompt suffix. When a guard triggers, Chorus uses at most one call from the same attempt cap to show the worker current SPEC, checklist, Board and peer progress. The worker can publish a focused change, complete Plan, or report a specific blocker. Build still requires an explicit completion from every planner. If recovery does not complete the worker's Plan, Chorus preserves the published work and pauses once all other planners stop or finish. Existing `+plan-guard-v1` runs keep their original limits and stop without the recovery call.
+
+Use **Run actions → Pause experiment** during app Plan or Build to stop dispatch and preserve published work. Resume keeps the session and retries unfinished work.
+
+New preset experiments with catalog teams carry the `+build-context-v2` engine and prompt suffix. In Build, requests that use Chorus's byte-based context estimate reserve space for the fixed prompt, tool definitions, output format and model output before selecting the newest complete exchanges. Chorus keeps the full audit transcript. Existing sessions remain readable and retain their pinned history selection on resume. Start a fresh run to use the new Build budget.
+
+New preset teams with both Front-end and Back-end carry `+app-coordination-v1`. Their prompts name the owners of frontend code, backend code and independent review. The Back-end worker publishes the implemented interface with its first usable PR. Builders can use `submission_status` and `main_read` to verify the shared contract even when they have a different commit checked out. The guidance asks teams to recheck their journey on the merged revision after changes. Older runs keep their pinned instructions and tools on resume.
+
+New app runs also pin `+build-guard-v1`. Each builder receives a compact SPEC and Git handoff. Twelve consecutive repeated-read calls or 32 calls without progress trigger up to eight recovery calls with the worker's current worktree, open tasks and PR state. A concrete write, commit, new PR, merged main or change to the worker's own task list resets the guard. An exhausted recovery or a blocker reported during recovery appears under **Participants → Needs attention**. Peers can continue. Chorus pauses in Build when they finish or also stop, keeping private changes and local PRs available for Resume. Finished workers stay finished. In guarded app presets, builders must integrate their branch and clear pending work before finishing. Existing sessions keep their saved Build behavior.
 
 ## Development and verification
 

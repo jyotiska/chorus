@@ -221,12 +221,13 @@ class Repository:
                 return out
             cursor = page.cursor
 
-    def recent(self, session_id: str, kind: str, agent: str, limit: int = 100, *, before: int | None = None) -> list[Record]:
+    def recent(self, session_id: str, kind: str, agent: str | None, limit: int = 100, *, before: int | None = None) -> list[Record]:
         with Session(self.engine) as db:
             query = select(HarnessRecordRow).where(
                 HarnessRecordRow.session_id == session_id, HarnessRecordRow.kind == kind,
-                HarnessRecordRow.agent_id == agent,
             )
+            if agent is not None:
+                query = query.where(HarnessRecordRow.agent_id == agent)
             if before is not None:
                 query = query.where(HarnessRecordRow.sequence < before)
             rows = list(db.scalars(query.order_by(HarnessRecordRow.sequence.desc()).limit(limit)))

@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from chorus.api import create_app
 from chorus.contracts import SessionConfig
-from chorus.llm.openai import OpenAITransport, normalize_response, strict_schema
+from chorus.harness.service import HarnessService
+from chorus.llm.openai import OpenAIHTTPError, OpenAITransport, normalize_response, strict_schema
 from chorus.llm.providers import ProviderRouter
 from chorus.services.canvas import edit_adapter
 from chorus.services.catalog import load_catalog
@@ -104,15 +105,96 @@ async def test_luna_checks_provider_token_count_near_ceiling(monkeypatch, input_
     assert requests[0][0] == "/v1/responses/input_tokens"
 
 
-@pytest.mark.parametrize("status,code", [(401, "MODEL_REQUEST_FAILED"), (403, "MODEL_REQUEST_FAILED"), (404, "MODEL_NOT_FOUND"), (429, "MODEL_REQUEST_FAILED"), (503, "MODEL_UNAVAILABLE"), (400, "MODEL_REQUEST_FAILED")])
-async def test_openai_errors_are_sanitized_without_fallback(status, code, caplog):
+@pytest.mark.parametrize(("status", "code", "category"), [
+    (401, "MODEL_REQUEST_FAILED", "authentication_failed"),
+    (403, "MODEL_REQUEST_FAILED", "model_access_denied"),
+    (404, "MODEL_NOT_FOUND", "model_not_found"),
+    (429, "MODEL_REQUEST_FAILED", "rate_or_quota_limit"),
+    (503, "MODEL_UNAVAILABLE", "upstream_unavailable"),
+    (400, "MODEL_REQUEST_FAILED", "invalid_request"),
+])
+async def test_openai_errors_are_sanitized_without_fallback(status, code, category, caplog):
     async def handler(request):
         return httpx.Response(status, text="test-chorus-secret PRIVATE request echoed by upstream")
-    with caplog.at_level(logging.INFO, logger="chorus.model"), pytest.raises(ChorusError) as error:
+    with caplog.at_level(logging.INFO, logger="chorus.model"), pytest.raises(OpenAIHTTPError) as error:
         await OpenAITransport(transport=httpx.MockTransport(handler))("gpt-6-luna", [])
-    assert error.value.code == code
+    assert (error.value.code, error.value.status) == (code, 502)
+    assert (error.value.http_status, error.value.category) == (status, category)
     assert "test-chorus-secret" not in str(error.value) + caplog.text
     assert "PRIVATE" not in str(error.value) + caplog.text
+
+
+async def test_openai_plan_failures_keep_safe_guidance_and_provider_diagnostics_in_the_export(store, caplog):
+    failures = iter([(401, "expired_secret_key"), (429, "credit_balance_exhausted")])
+    leaked = "PRIVATE request and test-chorus-secret echoed by upstream"
+
+    async def handler(request):
+        status, code = next(failures)
+        return httpx.Response(status, json={"error": {"code": code, "message": leaked, "param": leaked}})
+
+    router = ProviderRouter(load_catalog(), openai=OpenAITransport(transport=httpx.MockTransport(handler)))
+    svc = HarnessService(store, router)
+    app = create_app(call=router)
+    app.state.harness = svc
+    try:
+        with caplog.at_level(logging.INFO, logger="chorus.model"):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+                response = await client.post("/api/v2/experiments", json={
+                    "problemId": "todoist", "participantIds": ["frontend-engineer", "backend-engineer"], "model": "gpt-6-luna",
+                })
+                assert response.status_code == 201
+                created = response.json()
+                url = f"/api/v2/sessions/{created['id']}"
+                started = await client.post(f"{url}/commands", json={
+                    "commandId": "start-provider-diagnostics", "expectedRevision": created["revision"], "action": "start",
+                })
+                assert started.status_code == 200
+                if task := svc.experiments.tasks.get(created["id"]):
+                    await asyncio.wait_for(task, timeout=5)
+                snapshot = (await client.get(url)).json()
+                exported = await client.get(f"{url}/export")
+        assert snapshot["status"] == "paused" and snapshot["experiment"]["phase"] == "plan"
+        assert {worker["state"] for worker in snapshot["workers"]} == {"failed"}
+        reasons = [worker["reason"] for worker in snapshot["workers"]]
+        assert any("credential expired" in reason and "CHORUS_API_KEY" in reason for reason in reasons)
+        assert any("exhausted its credits or quota" in reason for reason in reasons)
+        assert exported.status_code == 200
+        saved = exported.json()
+        assert saved["session"]["workers"] == snapshot["workers"]
+        calls = [row["data"] for row in saved["records"]["call"]]
+        assert len(calls) == 2
+        assert {row["outcome"] for row in calls} == {"MODEL_REQUEST_FAILED"}
+        assert {(row["providerError"]["httpStatus"], row["providerError"]["category"]) for row in calls} == {
+            (401, "expired_secret_key"), (429, "credit_balance_exhausted"),
+        }
+        assert all(row["inputTokens"] is None and row["costUSD"] is None for row in calls)
+        assert "test-chorus-secret" not in exported.text + caplog.text
+        assert "PRIVATE request" not in exported.text + caplog.text
+    finally:
+        await svc.close()
+
+
+async def test_openai_token_count_http_failure_keeps_public_error_code(monkeypatch):
+    monkeypatch.setattr("chorus.llm.openai.GPT6_VERIFY_THRESHOLD", 1)
+
+    async def handler(request):
+        assert request.url.path == "/v1/responses/input_tokens"
+        return httpx.Response(503, json={"error": {"code": "private-unknown-code"}})
+
+    with pytest.raises(OpenAIHTTPError) as error:
+        await OpenAITransport(transport=httpx.MockTransport(handler))("gpt-6-luna", [{"role": "user", "content": "Count this request."}])
+    assert error.value.code == "MODEL_REQUEST_FAILED"
+    assert (error.value.http_status, error.value.category) == (503, "upstream_unavailable")
+
+
+async def test_openai_normalizes_unknown_provider_codes():
+    async def handler(request):
+        return httpx.Response(429, json={"error": {"code": "unknown-code-with-test-chorus-secret"}})
+
+    with pytest.raises(OpenAIHTTPError) as error:
+        await OpenAITransport(transport=httpx.MockTransport(handler))("gpt-6-luna", [])
+    assert error.value.category == "rate_or_quota_limit"
+    assert "test-chorus-secret" not in str(error.value)
 
 
 @pytest.mark.parametrize("raw", [None, [], {}, {"status": "failed", "output": []}, response(output=[None]), response(output=[{"type": "message", "role": "assistant", "content": [None]}]), response(usage={"input_tokens": True, "output_tokens": -1}), response(""), response(output=[{"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "No"}]}]), response(status="incomplete", incomplete_details={"reason": "content_filter"})])

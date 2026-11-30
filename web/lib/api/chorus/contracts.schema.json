@@ -58,6 +58,73 @@
       "title": "APIError",
       "type": "object"
     },
+    "AcceptanceCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "enum": [
+            "todoist_inbox_create",
+            "notion_page_create",
+            "app_services_start",
+            "typeform_response_roundtrip",
+            "workshop_earliest_finish"
+          ],
+          "title": "Id",
+          "type": "string"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "detail": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Detail",
+          "type": "string"
+        },
+        "feasible": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feasible"
+        },
+        "optimalityGapMinutes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Optimalitygapminutes"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "status",
+        "detail"
+      ],
+      "title": "AcceptanceCheck",
+      "type": "object"
+    },
     "Agent": {
       "additionalProperties": false,
       "properties": {
@@ -151,6 +218,27 @@
       "title": "AgentScorecard",
       "type": "object"
     },
+    "AppPlanLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "callsPerAttempt": {
+          "minimum": 1,
+          "title": "Callsperattempt",
+          "type": "integer"
+        },
+        "repeatedReadCalls": {
+          "minimum": 1,
+          "title": "Repeatedreadcalls",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "callsPerAttempt",
+        "repeatedReadCalls"
+      ],
+      "title": "AppPlanLimits",
+      "type": "object"
+    },
     "ArtifactCheck": {
       "additionalProperties": false,
       "properties": {
@@ -187,6 +275,40 @@
         "size"
       ],
       "title": "ArtifactCheck",
+      "type": "object"
+    },
+    "BuildStop": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "repeated_reads",
+            "no_progress",
+            "reported_blocker"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "calls": {
+          "title": "Calls",
+          "type": "integer"
+        },
+        "recoveryCalls": {
+          "title": "Recoverycalls",
+          "type": "integer"
+        },
+        "lastProgressAt": {
+          "title": "Lastprogressat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "calls",
+        "recoveryCalls",
+        "lastProgressAt"
+      ],
+      "title": "BuildStop",
       "type": "object"
     },
     "CallMetrics": {
@@ -1832,6 +1954,17 @@
             }
           ],
           "default": null
+        },
+        "appPlanLimits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppPlanLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -2047,6 +2180,28 @@
           },
           "title": "Publicchecks",
           "type": "array"
+        },
+        "acceptanceCheck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcceptanceCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "repositoryIntegration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrozenRepositoryIntegration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -2056,6 +2211,115 @@
         "artifactChecks"
       ],
       "title": "FrozenExperiment",
+      "type": "object"
+    },
+    "FrozenRepositoryIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "mainChanges": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrozenWorktreeChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktrees": {
+          "items": {
+            "$ref": "#/$defs/FrozenWorkerIntegration"
+          },
+          "title": "Worktrees",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mainChanges",
+        "worktrees"
+      ],
+      "title": "FrozenRepositoryIntegration",
+      "type": "object"
+    },
+    "FrozenWorkerIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "title": "Agentid",
+          "type": "string"
+        },
+        "branch": {
+          "title": "Branch",
+          "type": "string"
+        },
+        "tipCommit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tipcommit"
+        },
+        "aheadOfMainCount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Aheadofmaincount"
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrozenWorktreeChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "syncPending": {
+          "title": "Syncpending",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agentId",
+        "branch",
+        "tipCommit",
+        "aheadOfMainCount",
+        "changes",
+        "syncPending"
+      ],
+      "title": "FrozenWorkerIntegration",
+      "type": "object"
+    },
+    "FrozenWorktreeChanges": {
+      "additionalProperties": false,
+      "properties": {
+        "trackedChangeCount": {
+          "minimum": 0,
+          "title": "Trackedchangecount",
+          "type": "integer"
+        },
+        "untrackedFileCount": {
+          "minimum": 0,
+          "title": "Untrackedfilecount",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "trackedChangeCount",
+        "untrackedFileCount"
+      ],
+      "title": "FrozenWorktreeChanges",
       "type": "object"
     },
     "GeneratedPersona": {
@@ -2929,6 +3193,39 @@
         "createdAt"
       ],
       "title": "PlanningCompletion",
+      "type": "object"
+    },
+    "PlanningStop": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "repeated_reads",
+            "call_limit"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "calls": {
+          "title": "Calls",
+          "type": "integer"
+        },
+        "repeatedReadCalls": {
+          "title": "Repeatedreadcalls",
+          "type": "integer"
+        },
+        "lastProgressAt": {
+          "title": "Lastprogressat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "calls",
+        "repeatedReadCalls",
+        "lastProgressAt"
+      ],
+      "title": "PlanningStop",
       "type": "object"
     },
     "Problem": {
@@ -4329,6 +4626,28 @@
           },
           "title": "Remainingtasks",
           "type": "array"
+        },
+        "planningStop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanningStop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "buildStop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BuildStop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

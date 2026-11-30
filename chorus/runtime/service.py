@@ -52,6 +52,24 @@ class RuntimeService:
             archive = await asyncio.to_thread(self.harness.experiments.git.runtime_snapshot, sid, revision)
             await self.request(sid, "prepare", headers={"X-Chorus-Revision": revision}, content=archive)
 
+    async def inbox_smoke(self, sid, revision):
+        return await self._smoke(sid, revision, "inbox-smoke")
+
+    async def notion_smoke(self, sid, revision):
+        return await self._smoke(sid, revision, "notion-smoke")
+
+    async def startup_smoke(self, sid, revision):
+        return await self._smoke(sid, revision, "startup-smoke")
+
+    async def typeform_smoke(self, sid, revision):
+        return await self._smoke(sid, revision, "typeform-smoke")
+
+    async def _smoke(self, sid, revision, action):
+        if self.controller is None:
+            raise ChorusError("WORKSPACE_UNAVAILABLE", "Docker Compose is required for isolated runtime smoke tests.", 503)
+        archive = await asyncio.to_thread(self.harness.experiments.git.runtime_snapshot, sid, revision)
+        return await self.request(sid, action, headers={"X-Chorus-Revision": revision}, content=archive, timeout=135)
+
     async def action(self, sid, command):
         revision = self.revision(sid)
         if command.action == "run":

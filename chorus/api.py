@@ -36,6 +36,10 @@ def create_app(database: str | None = None, call: ModelCall | None = None, *, pa
         app.state.legacy_writes = call is not None or os.getenv("CHORUS_ENABLE_LEGACY_WRITES") == "1"
         app.state.harness = HarnessService(store, call)
         app.state.runtime = RuntimeService(app.state.harness)
+        app.state.harness.experiments.inbox_smoke = app.state.runtime.inbox_smoke
+        app.state.harness.experiments.notion_smoke = app.state.runtime.notion_smoke
+        app.state.harness.experiments.startup_smoke = app.state.runtime.startup_smoke
+        app.state.harness.experiments.typeform_smoke = app.state.runtime.typeform_smoke
         try:
             yield
         finally:

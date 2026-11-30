@@ -105,7 +105,7 @@ def test_swarm_checks_its_own_repair_before_official_grading(tmp_path, profile, 
         assert created.status_code == 201
         state = created.json()
         sid = state["id"]
-        assert state["engineVersion"].endswith(public_checks.VERSION)
+        assert public_checks.VERSION in state["engineVersion"]
         assert not executed
         assert start_api(client, sid, "start", state["revision"]).status_code == 200
         final = wait_api(client, sid, "completed")

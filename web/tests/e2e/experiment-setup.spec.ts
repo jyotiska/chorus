@@ -390,6 +390,44 @@ test("restores SPEC.md and the repository and preserves them after a kill", asyn
   expect((await (await request.get(`/api/chorus/v2/sessions/${run.id}`)).json()).experiment.frozen).toBeNull();
 });
 
+test("shows a stalled app planner and lets the operator resume and pause", async ({ page, request }) => {
+  const fixture = "http://127.0.0.1:11436/reset";
+  await request.post(fixture, { data: { appPlanningLoop: true } });
+  try {
+    const response = await request.post("/api/chorus/v2/experiments", {
+      data: { problemId: "notion", participantIds: ["qa-engineer"], model: "qwen3.5:4b-mlx" },
+    });
+    expect(response.status()).toBe(201);
+    const run = await response.json();
+    await page.goto(`/?session=${run.id}`);
+    await page.getByRole("button", { name: "Start experiment" }).click();
+    const resume = page.getByRole("button", { name: "Resume", exact: true });
+    await expect(resume).toBeVisible();
+
+    await page.getByRole("button", { name: /^Participants/ }).click();
+    const roster = rosterView(page);
+    await roster.getByRole("button", { name: "Needs attention 1", exact: true }).click();
+    await expect(roster.getByText("Planning blocked", { exact: true })).toBeVisible();
+    await expect(roster.getByText("Repeated reads returned unchanged planning evidence.")).toBeVisible();
+    await expect(roster.getByText("The recovery call did not complete planning.")).toBeVisible();
+    await expect(roster.getByText(/34 calls this attempt · Last new evidence/)).toBeVisible();
+    await closeRoster(page);
+
+    await request.post(fixture, { data: { appPlanningLoop: true, appPlanningDelayMs: 5000 } });
+    await resume.click();
+    await page.getByRole("button", { name: "Run actions" }).click();
+    await page.getByRole("menuitem", { name: "Pause experiment", exact: true }).click();
+    await expect(resume).toBeVisible();
+    const paused = await (await request.get(`/api/chorus/v2/sessions/${run.id}`)).json();
+    expect(paused.status).toBe("paused");
+    expect(paused.experiment.phase).toBe("plan");
+    expect(paused.experiment.repository.mainCommit).toBe(run.experiment.repository.mainCommit);
+    expect(paused.workers[0].planningStop).toBeUndefined();
+  } finally {
+    await request.post(fixture, { data: {} });
+  }
+});
+
 test("the Repository keeps the tree beside committed files and agent diffs", async ({ page, request }) => {
   const response = await request.post("/api/chorus/v2/experiments", {
     data: { problemId: "todoist", participantIds: ["frontend-engineer", "qa-engineer"], model: "qwen3.5:4b-mlx" },

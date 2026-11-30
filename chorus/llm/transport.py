@@ -23,6 +23,10 @@ def input_estimate(messages: list[dict[str, str]], format: dict[str, Any] | None
     return len((text + schema).encode("utf-8")) + len(messages) * 128
 
 
+def tool_input_format(tools, output_format=None):
+    return {"tools": tools, "format": output_format}
+
+
 def assert_budget(messages: list[dict[str, str]], output: int = 300, *, format: dict[str, Any] | None = None) -> None:
     if input_estimate(messages, format) + output > CONTEXT_TOKENS:
         raise ChorusError("CONTEXT_LIMIT", "The full discussion exceeds this model's input budget. Completed work is preserved; start a shorter discussion.")

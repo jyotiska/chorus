@@ -58,7 +58,7 @@ export function RunProgress({
   } else if (experiment.phase === "verify") {
     progress = snapshot.status === "reviewing" ? "Grading patch" : "Patch frozen";
   } else {
-    const stopped = snapshot.workers.filter(({ state }) => ["finished", "failed", "capped"].includes(state)).length;
+    const stopped = snapshot.workers.filter(({ state, buildStop }) => buildStop || ["finished", "failed", "capped"].includes(state)).length;
     progress = `${stopped} / ${snapshot.agents.length} stopped`;
   }
 

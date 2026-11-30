@@ -134,6 +134,25 @@ class TaskGap(Model):
     reason: str
 
 
+class AppPlanLimits(Model):
+    callsPerAttempt: int = Field(ge=1)
+    repeatedReadCalls: int = Field(ge=1)
+
+
+class PlanningStop(Model):
+    reason: Literal["repeated_reads", "call_limit"]
+    calls: int
+    repeatedReadCalls: int
+    lastProgressAt: str
+
+
+class BuildStop(Model):
+    reason: Literal["repeated_reads", "no_progress", "reported_blocker"]
+    calls: int
+    recoveryCalls: int
+    lastProgressAt: str
+
+
 class Worker(Model):
     agentId: str
     turnsStarted: int = 0
@@ -153,6 +172,8 @@ class Worker(Model):
     reportedStatus: Literal["working", "waiting", "blocked"] | None = None
     turnStartedAt: str | None = None
     remainingTasks: list[TaskGap] = Field(default_factory=list)
+    planningStop: PlanningStop | None = Field(default=None, exclude_if=lambda value: value is None)
+    buildStop: BuildStop | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LeaseView(Model):
@@ -328,12 +349,42 @@ class ArtifactCheck(Model):
     size: int | None = None
 
 
+class AcceptanceCheck(Model):
+    id: Literal["todoist_inbox_create", "notion_page_create", "app_services_start", "typeform_response_roundtrip", "workshop_earliest_finish"]
+    revision: str
+    status: Literal["passed", "failed", "unavailable"]
+    detail: str = Field(min_length=1, max_length=500)
+    feasible: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    optimalityGapMinutes: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class FrozenWorktreeChanges(Model):
+    trackedChangeCount: int = Field(ge=0)
+    untrackedFileCount: int = Field(ge=0)
+
+
+class FrozenWorkerIntegration(Model):
+    agentId: str
+    branch: str
+    tipCommit: str | None
+    aheadOfMainCount: int | None = Field(ge=0)
+    changes: FrozenWorktreeChanges | None
+    syncPending: bool
+
+
+class FrozenRepositoryIntegration(Model):
+    mainChanges: FrozenWorktreeChanges | None
+    worktrees: list[FrozenWorkerIntegration]
+
+
 class FrozenExperiment(Model):
     mainCommit: str
     specRevision: int
     evidenceThrough: int
     artifactChecks: list[ArtifactCheck] = Field(default_factory=list)
     publicChecks: list[PublicCheckSummary] = Field(default_factory=list, exclude_if=lambda value: not value)
+    acceptanceCheck: AcceptanceCheck | None = Field(default=None, exclude_if=lambda value: value is None)
+    repositoryIntegration: FrozenRepositoryIntegration | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CriterionScore(Model):
@@ -468,6 +519,7 @@ class ExperimentState(Model):
     deliverablePlan: DeliverablePlan | None = None
     deepswe: DeepSWERun | None = None
     publicCheckProfile: PublicCheckPin | None = Field(default=None, exclude_if=lambda value: value is None)
+    appPlanLimits: AppPlanLimits | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HarnessSnapshot(Model):

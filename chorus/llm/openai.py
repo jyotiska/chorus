@@ -12,16 +12,57 @@ import httpx
 import tiktoken
 
 from chorus import PROMPT_VERSION
+from chorus.error_codes import ErrorCode
 from chorus.llm.structured import strict_schema, unwrap_result
 from chorus.llm.usage import details as usage_details
 from chorus.llm.caching import openai_options
-from chorus.llm.transport import CALL_TIMEOUT, assert_budget, input_estimate, logger
+from chorus.llm.transport import CALL_TIMEOUT, assert_budget, input_estimate, logger, tool_input_format
 from chorus.services.errors import ChorusError
 
 GPT6_INPUT_LIMIT = 250_000
 GPT6_CONTEXT_WINDOW = 1_050_000
 GPT6_VERIFY_THRESHOLD = 225_000
 GPT6_REASONING_EFFORT = {"gpt-6-luna": "none", "gpt-6.1-terra": "low", "gpt-6.2-sol": "low"}
+
+
+class OpenAIHTTPError(ChorusError):
+    """A failed OpenAI HTTP request with only safe diagnostic metadata."""
+
+    def __init__(self, response: httpx.Response, *, token_count: bool = False) -> None:
+        self.http_status = response.status_code
+        code, self.category, message = _http_failure(response)
+        super().__init__("MODEL_REQUEST_FAILED" if token_count else code, message)
+
+
+def _http_failure(response: httpx.Response) -> tuple[ErrorCode, str, str]:
+    # Never copy a response message, parameter or unknown provider code.
+    status = response.status_code
+    provider_code = None
+    if status in {401, 429} and len(response.content) <= 64 * 1024:
+        try:
+            body = response.json()
+        except (ValueError, RecursionError):
+            body = None
+        error = body.get("error") if isinstance(body, dict) else None
+        provider_code = error.get("code") if isinstance(error, dict) else None
+
+    if status == 401 and provider_code == "expired_secret_key":
+        return "MODEL_REQUEST_FAILED", "expired_secret_key", "The OpenAI credential expired. Update CHORUS_API_KEY in the Chorus backend and restart Chorus before retrying."
+    if status == 429 and provider_code in ("credit_balance_exhausted", "insufficient_quota"):
+        return "MODEL_REQUEST_FAILED", "credit_balance_exhausted", "The OpenAI project has exhausted its credits or quota. Check the project balance and limits before retrying."
+    if status == 429 and provider_code == "rate_limit_exceeded":
+        return "MODEL_REQUEST_FAILED", "rate_limit_exceeded", "OpenAI rate limited this request. Wait for the limit to reset before retrying."
+
+    failures: dict[int, tuple[ErrorCode, str, str]] = {
+        400: ("MODEL_REQUEST_FAILED", "invalid_request", "OpenAI rejected the request. Check the selected model and request settings before retrying."),
+        401: ("MODEL_REQUEST_FAILED", "authentication_failed", "OpenAI rejected CHORUS_API_KEY. Check the backend credential and restart Chorus before retrying."),
+        403: ("MODEL_REQUEST_FAILED", "model_access_denied", "The OpenAI project does not have access to the selected model. Check model access before retrying."),
+        404: ("MODEL_NOT_FOUND", "model_not_found", "The selected OpenAI model is unavailable to this project. Check model access before retrying."),
+        429: ("MODEL_REQUEST_FAILED", "rate_or_quota_limit", "OpenAI reached a rate or quota limit. Check the project's limits and balance before retrying."),
+    }
+    if status >= 500:
+        return "MODEL_UNAVAILABLE", "upstream_unavailable", "OpenAI could not complete the request. Retry when the service recovers."
+    return failures.get(status, ("MODEL_REQUEST_FAILED", "request_failed", "OpenAI could not complete the request. Check the provider configuration before retrying."))
 
 
 @lru_cache(maxsize=1)
@@ -100,12 +141,14 @@ def normalize_response(raw: Any, structured: bool, allow_tools: bool = False) ->
 
 
 class OpenAITransport:
+    key_variable = "CHORUS_API_KEY"
+
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
         self.http_transport = transport
 
     @property
     def api_key(self) -> str:
-        return os.getenv("CHORUS_API_KEY", "").strip()
+        return os.getenv(self.key_variable, "").strip()
 
     def require_key(self) -> str:
         if not self.api_key:
@@ -114,7 +157,7 @@ class OpenAITransport:
 
     async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "", tools: list[dict] | None = None) -> dict[str, Any]:
         key = self.require_key()
-        budget_schema = {"tools": tools, "format": format} if tools else strict_schema(format) if format is not None else None
+        budget_schema = tool_input_format(tools, format) if tools else strict_schema(format) if format is not None else None
         estimated = gpt6_input_estimate(messages, budget_schema) if model in GPT6_REASONING_EFFORT else None
         if estimated is None:
             assert_budget(messages, output, format=budget_schema)
@@ -150,7 +193,7 @@ class OpenAITransport:
                     count_payload = {field: payload[field] for field in ("model", "input", "tools", "text", "reasoning") if field in payload}
                     counted = await client.post("https://api.openai.com/v1/responses/input_tokens", headers=headers, json=count_payload)
                     if not counted.is_success:
-                        raise ChorusError("MODEL_REQUEST_FAILED", "OpenAI could not count the tokens for this long request.")
+                        raise OpenAIHTTPError(counted, token_count=True)
                     try:
                         input_tokens = counted.json()["input_tokens"]
                     except (ValueError, TypeError, KeyError) as error:
@@ -160,13 +203,7 @@ class OpenAITransport:
                     assert_gpt6_budget(input_tokens, output)
                 response = await client.post("https://api.openai.com/v1/responses", headers=headers, json=payload)
             if not response.is_success:
-                code, message = {
-                    401: ("MODEL_REQUEST_FAILED", "OpenAI rejected CHORUS_API_KEY. Check the backend credential."),
-                    403: ("MODEL_REQUEST_FAILED", "This OpenAI account does not have access to the selected model."),
-                    404: ("MODEL_NOT_FOUND", "The selected OpenAI model is unavailable to this account."),
-                    429: ("MODEL_REQUEST_FAILED", "OpenAI rate limit or quota reached. Check account limits, then resume to retry."),
-                }.get(response.status_code, ("MODEL_UNAVAILABLE" if response.status_code >= 500 else "MODEL_REQUEST_FAILED", "OpenAI could not complete the request. Saved work is preserved; resume to retry."))
-                raise ChorusError(code, message)
+                raise OpenAIHTTPError(response)
             try:
                 raw = response.json()
             except ValueError as error:

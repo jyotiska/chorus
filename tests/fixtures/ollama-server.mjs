@@ -67,6 +67,11 @@ const server = createServer(async (request, response) => {
   if (request.url !== "/api/chat") { response.writeHead(404).end(); return; }
   const body = JSON.parse(input);
   const system = body.messages[0].content;
+  if (state.appPlanningLoop && system.startsWith("Experiment ") && system.includes("Current phase: Plan.")) {
+    if (state.appPlanningDelayMs) await new Promise((resolve) => setTimeout(resolve, state.appPlanningDelayMs));
+    return reply({ message: { role: "assistant", content: JSON.stringify({ tool: "spec_read", arguments: {} }) },
+      done_reason: "stop", prompt_eval_count: 100, eval_count: 20 });
+  }
   if (system.startsWith("Assemble a new Chorus experiment team")) {
     const custom = body.messages[1].content.includes("museum");
     const roster = custom ? [["Rina", "Museum educator"], ["Remy", "Visitor experience planner"], ["Nora", "Accessibility reviewer"]]

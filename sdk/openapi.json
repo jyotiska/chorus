@@ -3275,6 +3275,71 @@
         ],
         "title": "APIError"
       },
+      "AcceptanceCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "todoist_inbox_create",
+              "notion_page_create",
+              "app_services_start",
+              "typeform_response_roundtrip",
+              "workshop_earliest_finish"
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Detail"
+          },
+          "feasible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feasible"
+          },
+          "optimalityGapMinutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Optimalitygapminutes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "status",
+          "detail"
+        ],
+        "title": "AcceptanceCheck"
+      },
       "Agent": {
         "properties": {
           "id": {
@@ -3368,6 +3433,27 @@
         ],
         "title": "AgentScorecard"
       },
+      "AppPlanLimits": {
+        "properties": {
+          "callsPerAttempt": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Callsperattempt"
+          },
+          "repeatedReadCalls": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Repeatedreadcalls"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "callsPerAttempt",
+          "repeatedReadCalls"
+        ],
+        "title": "AppPlanLimits"
+      },
       "ArtifactCheck": {
         "properties": {
           "status": {
@@ -3404,6 +3490,40 @@
           "size"
         ],
         "title": "ArtifactCheck"
+      },
+      "BuildStop": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "repeated_reads",
+              "no_progress",
+              "reported_blocker"
+            ],
+            "title": "Reason"
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls"
+          },
+          "recoveryCalls": {
+            "type": "integer",
+            "title": "Recoverycalls"
+          },
+          "lastProgressAt": {
+            "type": "string",
+            "title": "Lastprogressat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason",
+          "calls",
+          "recoveryCalls",
+          "lastProgressAt"
+        ],
+        "title": "BuildStop"
       },
       "CallMetrics": {
         "properties": {
@@ -5153,6 +5273,16 @@
                 "type": "null"
               }
             ]
+          },
+          "appPlanLimits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppPlanLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -5368,6 +5498,26 @@
             },
             "type": "array",
             "title": "Publicchecks"
+          },
+          "acceptanceCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcceptanceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repositoryIntegration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenRepositoryIntegration"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -5379,6 +5529,115 @@
           "artifactChecks"
         ],
         "title": "FrozenExperiment"
+      },
+      "FrozenRepositoryIntegration": {
+        "properties": {
+          "mainChanges": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenWorktreeChanges"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worktrees": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenWorkerIntegration"
+            },
+            "type": "array",
+            "title": "Worktrees"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mainChanges",
+          "worktrees"
+        ],
+        "title": "FrozenRepositoryIntegration"
+      },
+      "FrozenWorkerIntegration": {
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "title": "Agentid"
+          },
+          "branch": {
+            "type": "string",
+            "title": "Branch"
+          },
+          "tipCommit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tipcommit"
+          },
+          "aheadOfMainCount": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aheadofmaincount"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenWorktreeChanges"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "syncPending": {
+            "type": "boolean",
+            "title": "Syncpending"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "agentId",
+          "branch",
+          "tipCommit",
+          "aheadOfMainCount",
+          "changes",
+          "syncPending"
+        ],
+        "title": "FrozenWorkerIntegration"
+      },
+      "FrozenWorktreeChanges": {
+        "properties": {
+          "trackedChangeCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Trackedchangecount"
+          },
+          "untrackedFileCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Untrackedfilecount"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trackedChangeCount",
+          "untrackedFileCount"
+        ],
+        "title": "FrozenWorktreeChanges"
       },
       "GeneratedPersona": {
         "properties": {
@@ -6249,6 +6508,39 @@
           "createdAt"
         ],
         "title": "PlanningCompletion"
+      },
+      "PlanningStop": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "repeated_reads",
+              "call_limit"
+            ],
+            "title": "Reason"
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls"
+          },
+          "repeatedReadCalls": {
+            "type": "integer",
+            "title": "Repeatedreadcalls"
+          },
+          "lastProgressAt": {
+            "type": "string",
+            "title": "Lastprogressat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason",
+          "calls",
+          "repeatedReadCalls",
+          "lastProgressAt"
+        ],
+        "title": "PlanningStop"
       },
       "Problem": {
         "properties": {
@@ -7717,6 +8009,26 @@
             },
             "type": "array",
             "title": "Remainingtasks"
+          },
+          "planningStop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanningStop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "buildStop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildStop"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

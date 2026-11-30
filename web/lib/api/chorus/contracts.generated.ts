@@ -261,6 +261,14 @@ export type Turnstartedat = string | null;
 export type Task = string;
 export type Reason1 = string;
 export type Remainingtasks = TaskGap[];
+export type Reason2 = "repeated_reads" | "call_limit";
+export type Calls1 = number;
+export type Repeatedreadcalls = number;
+export type Lastprogressat = string;
+export type Reason3 = "repeated_reads" | "no_progress" | "reported_blocker";
+export type Calls2 = number;
+export type Recoverycalls = number;
+export type Lastprogressat1 = string;
 export type Workers = Worker[];
 export type Status2 =
   | "ready"
@@ -333,6 +341,25 @@ export type Checkid = string;
 export type Status5 = "unchecked" | "passed" | "failed" | "timed_out" | "unavailable" | "cancelled";
 export type Recordid = string | null;
 export type Publicchecks = PublicCheckSummary[];
+export type Id10 =
+  | "todoist_inbox_create"
+  | "notion_page_create"
+  | "app_services_start"
+  | "typeform_response_roundtrip"
+  | "workshop_earliest_finish";
+export type Revision2 = string;
+export type Status6 = "passed" | "failed" | "unavailable";
+export type Detail1 = string;
+export type Feasible = boolean | null;
+export type Optimalitygapminutes = number | null;
+export type Trackedchangecount = number;
+export type Untrackedfilecount = number;
+export type Agentid8 = string;
+export type Branch1 = string;
+export type Tipcommit = string | null;
+export type Aheadofmaincount = number | null;
+export type Syncpending = boolean;
+export type Worktrees1 = FrozenWorkerIntegration[];
 export type Judgeattempts = number;
 export type Summary3 = string;
 export type Score = number | ("not_assessable" | "not_applicable");
@@ -346,7 +373,7 @@ export type Evidenceids1 = string[];
  * @maxItems 5
  */
 export type Application = CriterionScore[];
-export type Agentid8 = string;
+export type Agentid9 = string;
 /**
  * @minItems 5
  * @maxItems 5
@@ -394,7 +421,7 @@ export type Slots = DeepSWESlot[];
 export type Calllimit = number;
 export type Solvingseconds = number;
 export type Publicchecks1 = string | null;
-export type Id10 = string;
+export type Id11 = string;
 export type Datasetcommit = string;
 export type Basecommit = string;
 export type Basetree = string;
@@ -419,7 +446,7 @@ export type Digest = string;
 export type Name4 = string;
 export type Image1 = string;
 export type Platform1 = "linux/amd64" | "linux/arm64";
-export type Id11 = string;
+export type Id12 = string;
 /**
  * @minItems 1
  * @maxItems 24
@@ -433,13 +460,15 @@ export type Commands = PublicCheckCommand[];
 export type Timeoutseconds = number;
 export type Maxruns = number;
 export type Policy = "agent-requested-v1";
+export type Callsperattempt = number;
+export type Repeatedreadcalls1 = number;
 export type Error1 = string;
 export type Createdat3 = string;
 export type Updatedat1 = string;
-export type Id12 = string;
+export type Id13 = string;
 export type Sequence1 = number;
 export type Kind3 = string;
-export type Agentid9 = string;
+export type Agentid10 = string;
 export type Turn1 = number;
 export type Createdat4 = string;
 export type Records = Record[];
@@ -485,9 +514,9 @@ export type Model5 = string;
 export type Judgemodel1 = string | null;
 export type Teamgenerationid = string | null;
 export type Publicchecks2 = string | null;
-export type Id13 = string;
+export type Id14 = string;
 export type Name5 = string;
-export type Status6 = string;
+export type Status7 = string;
 export type Createdat5 = string;
 export type Baseline = string;
 export type Candidate = string;
@@ -501,8 +530,8 @@ export type Baselinepercent = number | null;
 export type Candidatepercent = number | null;
 export type Deltapoints = number | null;
 export type Changedsettings = string[];
-export type Id14 = string;
-export type Status7 = "running" | "paused" | "finished" | "cancelled";
+export type Id15 = string;
+export type Status8 = "running" | "paused" | "finished" | "cancelled";
 export type Error2 = string;
 export type Requestid1 = string;
 export type Name6 = string;
@@ -516,9 +545,9 @@ export type Seed = number;
 export type Condition = string;
 export type Repeat = number;
 export type Sessionid = string | null;
-export type Status8 = string;
+export type Status9 = string;
 export type Reward1 = (0 | 1) | null;
-export type Calls1 = number;
+export type Calls3 = number;
 export type Walltimems2 = number | null;
 export type Trials = CampaignTrial[];
 export type Condition1 = string;
@@ -538,7 +567,7 @@ export type Agents9 = Persona[];
 export type Calllimit2 = number;
 export type Solvingseconds2 = number;
 export type Unavailablereason2 = string | null;
-export type Id15 = string;
+export type Id16 = string;
 /**
  * @minItems 3
  * @maxItems 5
@@ -547,23 +576,23 @@ export type Agents10 = GeneratedPersona[];
 export type Problemid2 = string;
 export type Customstatement1 = string | null;
 export type Model6 = string;
-export type Revision2 = string;
+export type Revision3 = string;
 export type Path3 = string;
 export type Kind4 = "directory" | "file" | "link" | "submodule";
 export type Entries = RepositoryEntry[];
 export type Truncated = boolean;
-export type Status9 = "text" | "binary" | "too_large";
+export type Status10 = "text" | "binary" | "too_large";
 export type Size1 = number;
 export type Content = string | null;
 export type Patch = string;
 export type Truncated1 = boolean;
-export type Revision3 = number;
+export type Revision4 = number;
 export type Markdown = string;
 export type Completed = number;
 export type Total = number;
 export type Enabled = boolean;
 export type Availablerevision = string;
-export type Revision4 = string | null;
+export type Revision5 = string | null;
 export type State1 = "stopped" | "starting" | "running" | "failed";
 export type Error3 = string | null;
 export type Port = number;
@@ -916,10 +945,24 @@ export interface Worker {
   reportedStatus: Reportedstatus;
   turnStartedAt: Turnstartedat;
   remainingTasks: Remainingtasks;
+  planningStop?: PlanningStop | null;
+  buildStop?: BuildStop | null;
 }
 export interface TaskGap {
   task: Task;
   reason: Reason1;
+}
+export interface PlanningStop {
+  reason: Reason2;
+  calls: Calls1;
+  repeatedReadCalls: Repeatedreadcalls;
+  lastProgressAt: Lastprogressat;
+}
+export interface BuildStop {
+  reason: Reason3;
+  calls: Calls2;
+  recoveryCalls: Recoverycalls;
+  lastProgressAt: Lastprogressat1;
 }
 export interface LeaseView {
   agentId: Agentid4;
@@ -962,6 +1005,7 @@ export interface ExperimentState {
   deliverablePlan: DeliverablePlan | null;
   deepswe: DeepSWERun | null;
   publicCheckProfile?: PublicCheckPin | null;
+  appPlanLimits?: AppPlanLimits | null;
 }
 export interface PlanningCompletion {
   agentId: Agentid6;
@@ -986,6 +1030,8 @@ export interface FrozenExperiment {
   evidenceThrough: Evidencethrough;
   artifactChecks: Artifactchecks;
   publicChecks?: Publicchecks;
+  acceptanceCheck?: AcceptanceCheck | null;
+  repositoryIntegration?: FrozenRepositoryIntegration | null;
 }
 export interface ArtifactCheck {
   status: Status4;
@@ -996,6 +1042,30 @@ export interface PublicCheckSummary {
   checkId: Checkid;
   status: Status5;
   recordId: Recordid;
+}
+export interface AcceptanceCheck {
+  id: Id10;
+  revision: Revision2;
+  status: Status6;
+  detail: Detail1;
+  feasible?: Feasible;
+  optimalityGapMinutes?: Optimalitygapminutes;
+}
+export interface FrozenRepositoryIntegration {
+  mainChanges: FrozenWorktreeChanges | null;
+  worktrees: Worktrees1;
+}
+export interface FrozenWorktreeChanges {
+  trackedChangeCount: Trackedchangecount;
+  untrackedFileCount: Untrackedfilecount;
+}
+export interface FrozenWorkerIntegration {
+  agentId: Agentid8;
+  branch: Branch1;
+  tipCommit: Tipcommit;
+  aheadOfMainCount: Aheadofmaincount;
+  changes: FrozenWorktreeChanges | null;
+  syncPending: Syncpending;
 }
 export interface ExperimentReport {
   summary: Summary3;
@@ -1010,7 +1080,7 @@ export interface CriterionScore {
   evidenceIds: Evidenceids1;
 }
 export interface AgentScorecard {
-  agentId: Agentid8;
+  agentId: Agentid9;
   criteria: Criteria;
 }
 export interface DeliverablePlan {
@@ -1054,7 +1124,7 @@ export interface DeepSWESlot {
   model: Model4;
 }
 export interface DeepSWETask {
-  id: Id10;
+  id: Id11;
   datasetCommit: Datasetcommit;
   baseCommit: Basecommit;
   baseTree: Basetree;
@@ -1084,8 +1154,12 @@ export interface PublicCheckProfile {
   maxRuns: Maxruns;
 }
 export interface PublicCheckCommand {
-  id: Id11;
+  id: Id12;
   argv: Argv;
+}
+export interface AppPlanLimits {
+  callsPerAttempt: Callsperattempt;
+  repeatedReadCalls: Repeatedreadcalls1;
 }
 export interface RecordPage {
   records: Records;
@@ -1094,10 +1168,10 @@ export interface RecordPage {
   hasMore: Hasmore;
 }
 export interface Record {
-  id: Id12;
+  id: Id13;
   sequence: Sequence1;
   kind: Kind3;
-  agentId: Agentid9;
+  agentId: Agentid10;
   turn: Turn1;
   createdAt: Createdat4;
   data: Data;
@@ -1168,9 +1242,9 @@ export interface ExperimentConfig {
   publicChecks?: Publicchecks2;
 }
 export interface CampaignSummary {
-  id: Id13;
+  id: Id14;
   name: Name5;
-  status: Status6;
+  status: Status7;
   createdAt: Createdat5;
 }
 export interface DeepSWEComparison {
@@ -1192,8 +1266,8 @@ export interface DeepSWERequest {
   condition: DeepSWECondition;
 }
 export interface DeepSWECampaign {
-  id: Id14;
-  status: Status7;
+  id: Id15;
+  status: Status8;
   error: Error2;
   manifest: DeepSWECampaignRequest;
   trials: Trials;
@@ -1215,9 +1289,9 @@ export interface CampaignTrial {
   condition: Condition;
   repeat: Repeat;
   sessionId: Sessionid;
-  status: Status8;
+  status: Status9;
   reward: Reward1;
-  calls: Calls1;
+  calls: Calls3;
   usage: Usage1 | null;
   wallTimeMs: Walltimems2;
 }
@@ -1248,7 +1322,7 @@ export interface DeepSWECatalogEntry {
   publicCheckProfile?: PublicCheckPin | null;
 }
 export interface TeamGeneration {
-  id: Id15;
+  id: Id16;
   agents: Agents10;
 }
 export interface TeamGenerationRequest {
@@ -1257,7 +1331,7 @@ export interface TeamGenerationRequest {
   model: Model6;
 }
 export interface RepositoryTree {
-  revision: Revision2;
+  revision: Revision3;
   entries: Entries;
   truncated: Truncated;
 }
@@ -1266,7 +1340,7 @@ export interface RepositoryEntry {
   kind: Kind4;
 }
 export interface RepositoryFile {
-  status: Status9;
+  status: Status10;
   size: Size1;
   content: Content;
 }
@@ -1275,7 +1349,7 @@ export interface RepositoryCommitDiff {
   truncated: Truncated1;
 }
 export interface ExperimentTasks {
-  revision: Revision3;
+  revision: Revision4;
   markdown: Markdown;
   completed: Completed;
   total: Total;
@@ -1283,7 +1357,7 @@ export interface ExperimentTasks {
 export interface WorkspaceRuntime {
   enabled: Enabled;
   availableRevision: Availablerevision;
-  revision: Revision4;
+  revision: Revision5;
   state: State1;
   error: Error3;
   logs: Logs;

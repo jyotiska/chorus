@@ -1165,6 +1165,8 @@ function experimentWorkerStatus(snapshot: HarnessSnapshot, worker: HarnessSnapsh
   if (worker.state === "finished") return { label: phase === "build" ? "Finished building" : "Finished", tone: "finished" };
   if (snapshot.status === "killed" || snapshot.status === "stopped") return { label: "Stopped", tone: "idle" };
   if (snapshot.status === "stopping") return { label: "Stopping", tone: "waiting" };
+  if (phase === "plan" && worker.planningStop) return { label: "Planning blocked", tone: "blocked" };
+  if (phase === "build" && worker.buildStop) return { label: "Build blocked", tone: "blocked" };
   if (snapshot.status === "paused" || worker.state === "paused") return { label: "Paused", tone: "waiting" };
   if (snapshot.status === "ready") return { label: "Ready", tone: "idle" };
   if (phase === "build" && worker.reportedStatus === "blocked") return { label: "Blocked", tone: "blocked" };
@@ -1235,12 +1237,16 @@ function ParticipantsRoster({ snapshot, select }: { snapshot: HarnessSnapshot; s
         const reported = worker.currentTask;
         const activity = reported || (next ? taskLabel(next) : "");
         const showReason = worker.reason && (needsAttention || status.tone === "waiting");
+        const progressStop = worker.planningStop ?? worker.buildStop;
         return <li key={agent.id}><button type="button" className={styles.participantRow} onClick={() => select(agent.id)}>
           <span aria-hidden="true"><AgentAvatar agent={agent} agents={snapshot.agents} size={28} /></span>
           <span className={styles.participantBody}>
             <span className={styles.participantHeading}><strong>{agent.name}</strong><AgentStatus state={status} /></span>
             {activity && <span className={styles.participantActivity}>{reported ? !isCurrentTask(snapshot, worker) && <small>Last task · </small> : <small>Open task · </small>}{activity}</span>}
             {showReason && <span className={styles.participantReason} data-tone={status.tone}>{worker.reason}</span>}
+            {needsAttention && progressStop && <span className={styles.participantReason}>
+              {number(progressStop.calls)} calls this attempt · {worker.buildStop ? "Last progress" : "Last new evidence"} <Timestamp value={progressStop.lastProgressAt} format="relative" />
+            </span>}
             {experiment ? <span className={styles.participantTasks}>
               {total ? <><span>{completed}/{total} tasks done</span>{status.tone === "finished" && completed < total && <span>{total - completed} open</span>}</>
                 : total === 0 ? "No tasks assigned" : "View tasks"}
@@ -1281,6 +1287,15 @@ function AgentTasks({ snapshot, agent }: { snapshot: HarnessSnapshot; agent: Per
     <dl className={styles.taskDetails}>
       {worker.currentTask && <div><dt>{isCurrentTask(snapshot, worker) ? "Current task" : "Last task"}</dt><dd>{worker.currentTask}</dd></div>}
       {worker.reason && <div><dt>{experimentWorkerStatus(snapshot, worker, !!completion).tone === "blocked" ? "Blocker" : "Agent note"}</dt><dd>{worker.reason}</dd></div>}
+      {worker.planningStop && <>
+        <div><dt>Calls this planning attempt</dt><dd>{number(worker.planningStop.calls)}</dd></div>
+        <div><dt>Last new planning evidence</dt><dd><Timestamp value={worker.planningStop.lastProgressAt} /></dd></div>
+      </>}
+      {worker.buildStop && <>
+        <div><dt>Calls this Build attempt</dt><dd>{number(worker.buildStop.calls)}</dd></div>
+        <div><dt>Recovery calls</dt><dd>{number(worker.buildStop.recoveryCalls)}</dd></div>
+        <div><dt>Last Build progress</dt><dd><Timestamp value={worker.buildStop.lastProgressAt} /></dd></div>
+      </>}
       {completion && <div><dt>{legacyVote ? "Planning vote" : "Planning"}</dt><dd>{legacyVote ? "Voted complete" : "Finished"} at SPEC.md v{completion.specRevision}</dd></div>}
     </dl>
     <h3>Assigned tasks {tasks && <small>SPEC.md v{tasks.revision}</small>}</h3>
@@ -1571,12 +1586,21 @@ function ResultArtifact({ snapshot, revision, output, check }: {
   </li>;
 }
 
+const acceptanceLabels = {
+  todoist_inbox_create: "Inbox task creation",
+  notion_page_create: "Page creation and persistence",
+  app_services_start: "Application startup",
+  typeform_response_roundtrip: "Form submission and response review",
+  workshop_earliest_finish: "Workshop earliest finish",
+} as const;
+
 function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
   const experiment = snapshot.experiment!;
   const report = experiment.report;
   const custom = experiment.rubric === "deliverable-v1";
   const qualityLabel = custom ? "Deliverable quality" : "Application quality";
   const frozen = experiment.frozen;
+  const acceptance = frozen?.acceptanceCheck;
   const artifacts = experiment.deliverablePlan?.outputs.map((output, index) => ({ output, check: frozen?.artifactChecks[index], index }))
     .sort((a, b) => Number(b.output.primary) - Number(a.output.primary));
   const [evidence, setEvidence] = useState<EvidenceSelection | null>(null);
@@ -1611,6 +1635,19 @@ function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
         </p>
       )}
       {experiment.frozen && experiment.publicCheckProfile && <PublicChecksPanel snapshot={snapshot} />}
+      {acceptance && (
+        <section className={styles.resultsSection} aria-labelledby="experiment-acceptance">
+          <h3 id="experiment-acceptance">Acceptance check</h3>
+          <p>
+            <strong>{acceptanceLabels[acceptance.id]}</strong>
+            {" · "}{acceptance.status === "passed" ? "Passed" : acceptance.status === "failed" ? "Failed" : "Unavailable"}
+          </p>
+          <p>{acceptance.detail}</p>
+          <p className={styles.resultsProvenance}>
+            Checked frozen main <code title={acceptance.revision}>{acceptance.revision.slice(0, 12)}</code>
+          </p>
+        </section>
+      )}
       {frozen && artifacts?.length ? (
         <section className={styles.resultsSection} aria-labelledby="final-deliverables">
           <h3 id="final-deliverables">Deliverables</h3>

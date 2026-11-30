@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+import json
 import os
 from pathlib import Path
 import re
@@ -21,12 +22,19 @@ REGISTRY = Path("/registry/npm.sock")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 _ORIGIN = re.compile(r"http://(?:localhost|127\.0\.0\.1):\d{1,5}")
+_SMOKE_CHECKS = {
+    "inbox-smoke": ("Inbox smoke test", 32),
+    "notion-smoke": ("Notion page smoke test", 42),
+    "typeform-smoke": ("Typeform response smoke test", 48),
+    "startup-smoke": ("application startup smoke test", None),
+}
 
 
 class Controller:
     def __init__(self):
         self.group = os.environ["CHORUS_RUNTIME_GROUP"]
         self.image = os.environ["CHORUS_WORKSPACE_IMAGE"]
+        self.smoke_image = os.getenv("CHORUS_SMOKE_IMAGE")
         self.registry = os.environ["CHORUS_REGISTRY_VOLUME"]
         self.port = int(os.getenv("CHORUS_RUNTIME_PORT", "43192"))
         self.origins = set(os.environ["CHORUS_RUNTIME_ORIGINS"].split(","))
@@ -37,6 +45,7 @@ class Controller:
         self.workspaces = {}
         self.tickets = {}
         self.lock = asyncio.Lock()
+        self.smoke_slot = asyncio.Semaphore(1)
         self.client = None
 
     async def clean_orphans(self):
@@ -58,6 +67,8 @@ class Controller:
             return web.json_response(workspace.status() if workspace else {"state": "stopped"})
         if action == "prepare":
             return await self.prepare(sid, request)
+        if action in _SMOKE_CHECKS:
+            return await self.smoke(request, action)
         workspace = self.workspaces.get(sid)
         if action == "reset":
             async with self.lock:
@@ -122,6 +133,55 @@ class Controller:
                 raise web.HTTPServiceUnavailable(text="Docker could not prepare the workspace. Check Compose and rebuild.") from None
             self.workspaces[sid] = workspace
             return web.json_response(workspace.status())
+
+    async def smoke(self, request, action):
+        revision = request.headers.get("X-Chorus-Revision", "")
+        if not _REVISION.fullmatch(revision):
+            raise web.HTTPBadRequest(text="Invalid frozen revision.")
+        label, timeout = _SMOKE_CHECKS[action]
+        image = self.image if timeout is None else self.smoke_image
+
+        def result(status, detail):
+            return web.json_response({"revision": revision, "status": status, "detail": detail})
+
+        if not image or self.smoke_slot.locked():
+            return result("unavailable", "The isolated smoke runner is unavailable or at capacity.")
+        async with self.smoke_slot:
+            workspace = Workspace(revision, self.port)
+            stage = None
+            try:
+                async with asyncio.timeout(100):
+                    await workspace.create(await request.read(), image, self.group, self.registry)
+                    for stage, port in (("backend", 3001), ("frontend", 3000)):
+                        await workspace.start_service(stage, port)
+                    if timeout is None:
+                        await asyncio.wait([job for job, _ in workspace.jobs.values()], timeout=1,
+                                           return_when=asyncio.FIRST_COMPLETED)
+                    else:
+                        stage = "browser check"
+                        code, output, _ = await docker(
+                            "exec", workspace.name, "node", f"/opt/chorus/{action}.mjs", timeout=timeout,
+                        )
+                    for role, (job, _) in workspace.jobs.items():
+                        if job.done():
+                            return result("failed", f"The {role} exited during the {label}.")
+                    if timeout is None:
+                        return result("passed", "Startup only. The frontend and backend listened on their expected ports and remained running.")
+                    if code:
+                        return result("unavailable", "The browser checker did not return a verdict.")
+                    checked = json.loads(output)
+                    if checked["status"] not in {"passed", "failed", "unavailable"}:
+                        raise ValueError("Invalid smoke result")
+                    return result(checked["status"], checked["detail"])
+            except TimeoutError:
+                return result("unavailable", f"The isolated {label} timed out.")
+            except RuntimeError as error:
+                return result("failed" if stage else "unavailable", str(error).removesuffix(" Check its output below."))
+            except (OSError, ValueError, KeyError, TypeError):
+                return result("unavailable", "The isolated smoke runner could not report a result.")
+            finally:
+                with suppress(OSError, TimeoutError):
+                    await workspace.close()
 
     async def public(self, request):
         if request.host == f"127.0.0.1:{self.port}" and request.path.startswith("/terminal/"):

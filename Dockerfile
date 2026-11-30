@@ -20,10 +20,22 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python3
 
-FROM base AS web-build
+FROM base AS web-deps
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
+
+FROM workspace AS smoke
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=web-deps /app/web/node_modules/playwright-core /opt/chorus/node_modules/playwright-core
+COPY chorus/runtime/smoke-browser.mjs chorus/runtime/inbox-smoke.mjs \
+     chorus/runtime/notion-smoke.mjs chorus/runtime/typeform-smoke.mjs /opt/chorus/
+COPY --chmod=0755 chorus/runtime/smoke-chromium.py /opt/chorus/smoke-chromium
+USER 1000:1000
+
+FROM web-deps AS web-build
 COPY web/ ./
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build && npm prune --omit=dev

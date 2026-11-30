@@ -43,8 +43,8 @@ stateDiagram-v2
     Judge --> Completed: validated report
     Judge --> JudgeFailed: incomplete or invalid review
     JudgeFailed --> Judge: retry frozen result
-    Plan --> Interrupted: interruption or restart
-    Build --> Interrupted: interruption or restart
+    Plan --> Interrupted: planning guard, pause or restart
+    Build --> Interrupted: pause or restart
     Interrupted --> Plan: resume planning
     Interrupted --> Build: resume building
     Plan --> Killed: kill
@@ -54,7 +54,7 @@ stateDiagram-v2
 
 `SPEC.md` is authoritative shared planning/task state. Agents edit code in their assigned worktrees, create local PR records and merge reviewed contributions into the primary branch. These are local operations, not GitHub pull requests. Tool permissions depend on actor and phase. Git operations disable external hooks/configuration and validate paths/branch identity.
 
-The final judge reads frozen evidence and code; it cannot build or run the application. Its review is not a deterministic correctness result. App workers currently have no overall call/time/spend limit; operational limits are planned separately from completion rules.
+The final judge reads frozen evidence and code without running the application. New app experiments pin per-worker call and repeated-read limits for Plan. A planner that reaches either guard stops dispatching calls while other planners can finish. Chorus pauses the run if Plan ends with unfinished agents. Resume gives those agents a new bounded attempt and preserves the published plan. Operators can also pause during Plan or Build. [Planning guard configuration and saved-run compatibility](running-chorus.md#accounting-and-configuration)
 
 **Run** and **Terminal** are user operations. The engine exports regular committed blobs from the selected `main` revision into a disposable container without Git metadata. The container shares neither the experiment checkout nor credentials. Its loopback network lets the frontend and backend communicate. The controller relays registered HTTP and WebSocket ports and exposes one short-lived, origin-bound terminal ticket at a time. Each forwarded port gets a distinct browser origin. The iframe wrapper uses same-origin browser history inside the preview and exchanges navigation messages with Chorus. Run logs and terminal I/O remain transient.
 

@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from chorus.harness.models import ExperimentUsageReport, Record, Usage, UsageReport
 from chorus.llm.caching import CACHE_SCOPE
-from chorus.llm.openai import GPT6_REASONING_EFFORT, assert_gpt6_budget, gpt6_input_estimate
-from chorus.llm.transport import assert_budget
+from chorus.llm.openai import GPT6_REASONING_EFFORT, OpenAIHTTPError, assert_gpt6_budget, gpt6_input_estimate
+from chorus.llm.transport import assert_budget, tool_input_format
 from chorus.llm.usage import count
 from chorus.storage import now
 
@@ -133,7 +133,19 @@ class Meter:
         info = next((m for m in self.call.catalog.models if m.id == model), None) if hasattr(self.call, "catalog") else None
         return info.provider if info else "unknown"
 
-    async def invoke(self, sid, actor, generation, messages, *, phase="agent", tools=None, output=2400, model=None, admit=None):
+    def request_input(self, route, messages, tools, phase):
+        if route == "ollama":
+            if tools or any(m.get("tool_calls") or m.get("role") == "tool" for m in messages):
+                messages = self.local_messages(messages, tools or [], phase == "judge")
+            return messages, None
+        return messages, tool_input_format(tools) if tools else None
+
+    @staticmethod
+    def reserved_output(route, output):
+        return output + (2048 if route == "openrouter" else 0)
+
+    async def invoke(self, sid, actor, generation, messages, *, phase="agent", tools=None, output=2400, model=None, admit=None,
+                     prompt_version=None):
         state = self.repo.get(sid)
         model = model or state.config.model
         route = self.route(model)
@@ -147,7 +159,7 @@ class Meter:
                 w.state = "waiting_model" if w.state not in {"finished", "capped"} else w.state
             self.repo.change(sid, reserve, generation=generation)
         rid = str(uuid4())
-        data = call_data(rid, phase, model, route, state.promptVersion)
+        data = call_data(rid, phase, model, route, prompt_version or state.promptVersion)
         turn = worker.currentTurnIndex if worker else 0
         record = self.repo.append(sid, "call", actor, turn, data, record_id=rid) if admit is None else None
         started = None
@@ -165,17 +177,14 @@ class Meter:
                     started = time.monotonic()
                     data.update(startedAt=now(), outcome="running")
                     self.repo.update_record(sid, rid, data)
-                sent = messages
+                sent, schema = self.request_input(route, messages, tools, phase)
                 options = {"output": output, "phase": phase, "run_id": rid}
-                if route == "ollama" and (tools or any(m.get("tool_calls") or m.get("role") == "tool" for m in messages)):
-                    sent = self.local_messages(messages, tools or [], phase == "judge")
-                elif tools:
+                if schema:
                     options["tools"] = tools
                 if route == "openai" and model in GPT6_REASONING_EFFORT:
-                    schema = {"tools": tools, "format": None} if tools else None
                     assert_gpt6_budget(gpt6_input_estimate(sent, schema), output)
                 else:
-                    assert_budget(sent, output + (2048 if route == "openrouter" else 0), format={"tools": tools} if tools else None)
+                    assert_budget(sent, self.reserved_output(route, output), format=schema)
                 if admit is not None:
                     started = time.monotonic()
                     data.update(startedAt=now(), outcome="running")
@@ -204,6 +213,8 @@ class Meter:
             raise
         except Exception as error:
             data["outcome"] = getattr(error, "code", "failed")
+            if isinstance(error, OpenAIHTTPError):
+                data["providerError"] = {"httpStatus": error.http_status, "category": error.category}
             raise
         finally:
             self.active.discard(task)
