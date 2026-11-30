@@ -270,6 +270,22 @@
 .markdown.specDocument ul { list-style: disc; }
 .markdown.specDocument ol { list-style: decimal; }
 .markdown.specDocument li + li { margin-top: var(--space-4, 4px); }
+.markdown.specDocument .taskStatusRow {
+  display: grid;
+  grid-template-columns: 6.25em minmax(0, 1fr);
+  gap: var(--space-8, 8px);
+  padding: var(--space-4, 4px) 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.taskStatus { color: var(--muted); font-weight: 600; }
+.taskStatus[data-checked="true"] { color: var(--ok, var(--accent)); }
+.markdown.specDocument .taskStatusRow p { margin: 0; }
+.markdown.specDocument .taskStatusRow .taskGapReason {
+  margin-top: var(--space-4, 4px);
+  color: var(--muted);
+  font-size: var(--text-caption, 12px);
+}
 .markdown.specDocument li:global(.task-list-item) {
   position: relative;
   padding-inline-start: 1.65em;
@@ -607,8 +623,6 @@
 .agentTasks > [role="status"] { color: var(--muted); font-size: var(--text-caption, 12px); }
 .agentTasks .specDocument { font-size: var(--text-ui, 13px); line-height: 1.5; }
 .agentTasks .specDocument :global(.contains-task-list) { padding-inline-start: 0; }
-.agentTasks > ul { margin: var(--space-6, 6px) 0 0; padding-inline-start: var(--space-16, 16px); list-style: disc; }
-.agentTasks > ul li + li { margin-top: var(--space-4, 4px); }
 @media (max-width: 680px) {
   .darkWorkspace .agentInspector, .darkWorkspace .profileDialog { width: 100%; }
   .agentInspectorPanel { padding-bottom: max(14px, env(safe-area-inset-bottom)); }

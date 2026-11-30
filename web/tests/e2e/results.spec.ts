@@ -1,6 +1,40 @@
 import { expect, test } from "@playwright/test";
 import type { HarnessRecord, HarnessSnapshot } from "../../lib/api/chorus/harness-client";
 
+test("Build results distinguish the latest measured revision from current main", async ({ page, request }) => {
+  const response = await request.post("/api/chorus/v2/experiments", {
+    data: { problemId: "todoist", participantIds: ["frontend-engineer", "backend-engineer"], model: "qwen3.5:4b-mlx" },
+  });
+  expect(response.status()).toBe(201);
+  const run: HarnessSnapshot = await response.json();
+  run.status = "running";
+  const experiment = run.experiment!;
+  experiment.phase = "build";
+  const revision = experiment.repository.mainCommit;
+  experiment.buildApplicationChecks = [{
+    revision, checkpoint: false,
+    startup: { id: "app_services_start", revision, status: "passed", detail: "Both services started." },
+    workflow: { id: "todoist_inbox_create", revision, status: "failed", detail: "Task submission HTTP 400." },
+  }];
+  const session = `**/api/chorus/v2/sessions/${run.id}`;
+  await page.route(session, (route) => route.fulfill({ json: run }));
+  await page.route(`${session}/events?*`, (route) => route.fulfill({
+    contentType: "text/event-stream", body: ": keepalive\n\n",
+  }));
+  await page.goto(`/?session=${run.id}`);
+  await page.getByRole("button", { name: "Results", exact: true }).click();
+  const check = page.getByRole("region", { name: "Latest Build check" });
+  await expect(check).toContainText(`Current main ${revision.slice(0, 12)}`);
+  await expect(check).toContainText("Application startup · Passed");
+  await expect(check).toContainText("Inbox task creation · Failed");
+  await expect(check).toContainText("Task submission HTTP 400.");
+
+  experiment.repository.mainCommit = "b".repeat(40);
+  await page.reload();
+  await page.getByRole("button", { name: "Results", exact: true }).click();
+  await expect(check).toContainText(`Earlier main ${revision.slice(0, 12)}`);
+});
+
 test("experiment Results show the outcome, scannable scores and supporting records", async ({ page, request }) => {
   const response = await request.post("/api/chorus/v2/experiments", {
     data: { problemId: "todoist", participantIds: ["frontend-engineer", "qa-engineer"], model: "qwen3.5:4b-mlx" },

@@ -15,7 +15,7 @@ RECOVERY_CALL_LIMIT = 8
 READ_TOOLS = {
     "board_read", "spec_read", "spec_section_read", "spec_history_read", "spec_history_detail",
     "reflection_read", "reflection_detail", "workspace_list", "workspace_read", "workspace_read_more",
-    "pr_list", "pr_detail", "deliverable_plan_read", "public_checks_read",
+    "pr_list", "pr_detail", "deliverable_plan_read", "public_checks_read", "app_checks_read", "app_checks_run",
 }
 
 

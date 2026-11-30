@@ -1,9 +1,26 @@
 """Shared implementation ownership for app teams with both engineering roles."""
 
-VERSION = "+app-coordination-v1"
+LEGACY_VERSION = "+app-coordination-v1"
+VERSION = "+app-coordination-v2"
 FRONTEND = "frontend-engineer"
 BACKEND = "backend-engineer"
 CONTRACT_PATH = "backend/API.md"
+INTERIM_CHECK_LIMIT = 4
+REVISIT_CALL_LIMIT = 8
+GUIDANCE_FILES = {"AGENTS.md", "DESIGN.md", "README.md", "QA-ACCEPTANCE.md", "QA-REPORT.md"}
+
+
+def saved_version(engine_version):
+    return next((version for version in (VERSION, LEGACY_VERSION) if engine_version.endswith(version)), "")
+
+
+def changed_areas(paths):
+    areas = set()
+    for path in paths:
+        area, _, name = path.partition("/")
+        if area in {"frontend", "backend"} and name and name not in GUIDANCE_FILES:
+            areas.add(area)
+    return sorted(areas)
 
 
 def supported(participants):

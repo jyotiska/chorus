@@ -653,8 +653,10 @@ test("SPEC.md shows task owners and revision diffs while preserving the Board po
   await expect(spec.getByRole("link", { name: "Export SPEC.md" })).toBeInViewport();
   expect((await row.boundingBox())!.y).toBeCloseTo(boardY, 0);
   await spec.getByRole("button", { name: "Tasks", exact: true }).click();
-  await expect(spec.getByRole("heading", { name: /Front-end engineer.*1 of 2 done/ })).toBeVisible();
-  await expect(spec.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await expect(spec.getByRole("heading", { name: /Front-end engineer.*1 of 2 checked off/ })).toBeVisible();
+  await expect(spec.getByRole("checkbox")).toHaveCount(0);
+  await expect(spec.getByRole("listitem").filter({ hasText: "Add keyboard shortcuts" })).toContainText("Checked off");
+  await expect(spec.getByRole("listitem").filter({ hasText: "Show due dates" })).toContainText("Open");
   await expect(spec.getByText("Test repeated reminders")).toBeVisible();
   await page.screenshot({ path: "test-results/spec-workspace.png" });
   const owner = spec.getByRole("combobox", { name: "Task owner" });
@@ -768,7 +770,7 @@ test("the compact live workspace preserves agent details, phase progress, and Bo
   Object.assign(run.workers[0], { state: "running", reportedStatus: "blocked", currentTask: "Add offline reminders", reason: "Waiting for the sync API contract." });
   run.workers[1].state = "finished";
   run.workers[1].remainingTasks = [
-    { task: "Export tasks", reason: "Export format is pending." },
+    { task: "**Export tasks**", reason: "Merged export code. Format is still unverified." },
     { task: "Sync offline", reason: "Offline storage is still missing." },
   ];
   Object.assign(run.workers[2], { state: "failed", currentTask: "Validate empty task names", reason: "The participant worker stopped after a provider failure." });
@@ -777,7 +779,7 @@ test("the compact live workspace preserves agent details, phase progress, and Bo
   await page.route(`${endpoint}/agents/${ids[1]}/tasks`, (route) => route.fulfill({
     json: {
       revision: run.canvasVersion,
-      markdown: "- [x] Add search\n- [x] Add filters\n- [ ] Export tasks\n- [ ] Sync offline",
+      markdown: "- [x] Add search\n- [x] Add filters\n- [ ] **Export tasks**\n- [ ] Sync offline",
       completed: 2,
       total: 4,
     },
@@ -791,10 +793,10 @@ test("the compact live workspace preserves agent details, phase progress, and Bo
   await expect(frontend.getByText("Blocked", { exact: true })).toBeVisible();
   await expect(frontend).toContainText("Add offline reminders");
   await expect(frontend).toContainText("Waiting for the sync API contract.");
-  await expect(frontend).toContainText("0/1 tasks done");
-  await expect(backend.getByText("Finished building", { exact: true })).toBeVisible();
+  await expect(frontend).toContainText("0/1 checked off");
+  await expect(backend.getByText("Build finished", { exact: true })).toBeVisible();
   await expect(backend).toContainText("Open task · Export tasks");
-  await expect(backend).toContainText("2/4 tasks done");
+  await expect(backend).toContainText("2/4 checked off");
   await expect(backend).toContainText("2 open");
   await expect(roster.getByRole("button", { name: /Technical architect/ })).toContainText("Waiting for model");
   await page.screenshot({ path: "test-results/participants-desktop.png", animations: "disabled" });
@@ -809,9 +811,13 @@ test("the compact live workspace preserves agent details, phase progress, and Bo
   await backend.click();
   const tasks = page.getByRole("tabpanel", { name: "Tasks", exact: true });
   const backendDetails = page.getByRole("dialog", { name: "Back-end engineer details" });
-  await expect(tasks.getByRole("status")).toHaveText("2 of 4 complete");
-  await expect(tasks.getByRole("checkbox", { checked: true })).toHaveCount(2);
-  await expect(tasks.getByText(/Export format is pending/)).toBeVisible();
+  await expect(tasks.getByRole("status")).toHaveText("2 checked off · 2 open");
+  await expect(tasks.getByRole("checkbox")).toHaveCount(0);
+  await expect(tasks.getByText("Checked off", { exact: true })).toHaveCount(2);
+  const exportTask = tasks.getByRole("listitem").filter({ hasText: "Export tasks" });
+  await expect(exportTask.getByText("Left open", { exact: true })).toBeVisible();
+  await expect(exportTask.getByText("Merged export code. Format is still unverified.")).toBeVisible();
+  await expect(tasks.getByRole("listitem").filter({ hasText: "Sync offline" })).toContainText("Offline storage is still missing.");
   await backendDetails.getByRole("button", { name: "Close", exact: true }).click();
   await expect(backend).toBeFocused();
   await expect(roster.getByRole("button", { name: "Finished 1", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -832,7 +838,7 @@ test("the compact live workspace preserves agent details, phase progress, and Bo
   await page.reload();
   await expect(page.getByRole("group", { name: "Experiment phase" }).getByText("Judge")).toHaveAttribute("aria-current", "step");
   await participants.click();
-  await expect(backend.getByText("Finished", { exact: true })).toBeVisible();
+  await expect(backend.getByText("Build finished", { exact: true })).toBeVisible();
 });
 
 

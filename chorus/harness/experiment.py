@@ -21,7 +21,7 @@ from chorus.harness.experiment_team import brief_key, generate_team
 from chorus.harness.experiment_tools import EVIDENCE_KINDS, definitions, tool_schema, workspace_action
 from chorus.harness.judge_inventory import frozen_evidence_inventory
 from chorus.harness.models import (
-    CUSTOM_PROBLEM_ID, CUSTOM_STATEMENT_MAX_BYTES, AppPlanLimits, DeepSWERun, DeliverablePlan, ExperimentReport, ExperimentRepository, ExperimentState, FrozenExperiment,
+    CUSTOM_PROBLEM_ID, CUSTOM_STATEMENT_MAX_BYTES, AppPlanLimits, BuildApplicationCheck, DeepSWERun, DeliverablePlan, ExperimentReport, ExperimentRepository, ExperimentState, FrozenExperiment,
     GeneratedPersona, HarnessConfig, HarnessSnapshot, PlanningCompletion, PlanningStop, Problem, Record, TaskGap, TeamGeneration, Worker,
 )
 from chorus.harness.tools import board_text
@@ -223,12 +223,20 @@ def exchange_bytes(group):
     return len(json.dumps(group, ensure_ascii=False).encode()) + len(group) * 128
 
 
+def coordination_version(state):
+    return app_coordination.saved_version(acceptance.without_version(state.engineVersion))
+
+
+def without_coordination(state):
+    return acceptance.without_version(state.engineVersion).removesuffix(coordination_version(state))
+
+
 def build_guard_enabled(state):
-    return acceptance.without_version(state.engineVersion).removesuffix(app_coordination.VERSION).endswith(BUILD_GUARD_VERSION)
+    return without_coordination(state).endswith(BUILD_GUARD_VERSION)
 
 
-def app_coordination_enabled(state):
-    return acceptance.without_version(state.engineVersion).endswith(app_coordination.VERSION)
+def app_checks_enabled(state):
+    return coordination_version(state) == app_coordination.VERSION
 
 
 def authorize(state, actor, write):
@@ -266,6 +274,7 @@ class ExperimentRuntime:
         self.notion_smoke = None
         self.startup_smoke = None
         self.typeform_smoke = None
+        self.build_check_locks = {}
         self.app_plan_limits = AppPlanLimits(
             callsPerAttempt=int(os.getenv("CHORUS_APP_PLAN_CALL_LIMIT", "240")),
             repeatedReadCalls=int(os.getenv("CHORUS_APP_PLAN_REPEAT_LIMIT", "32")),
@@ -463,14 +472,13 @@ class ExperimentRuntime:
                 version += APP_PLAN_VERSION if plan_recovery_enabled(state) else APP_PLAN_VERSIONS[0]
             if state.experiment.publicCheckProfile:
                 version += public_checks.VERSION
-            saved_version = (acceptance.without_version(state.engineVersion).removesuffix(app_coordination.VERSION)
-                             .removesuffix(BUILD_GUARD_VERSION))
+            saved_version = without_coordination(state).removesuffix(BUILD_GUARD_VERSION)
             if preset:
                 version += next((tag for tag in BUILD_CONTEXT_VERSIONS if saved_version.endswith(tag)), "")
             if not state.experiment.deepswe and build_guard_enabled(state):
                 version += BUILD_GUARD_VERSION
-            if preset and app_coordination_enabled(state) and app_coordination.supported(state.config.participantIds):
-                version += app_coordination.VERSION
+            if preset and app_coordination.supported(state.config.participantIds):
+                version += coordination_version(state)
             acceptance_version = acceptance.saved_version(state.engineVersion)
             if acceptance.check_id(state.problem, acceptance_version):
                 version += acceptance_version
@@ -599,6 +607,7 @@ class ExperimentRuntime:
         finally:
             if self.tasks.get(sid) is asyncio.current_task():
                 self.tasks.pop(sid, None)
+            self.build_check_locks.pop(sid, None)
 
     async def solve(self, sid, generation):
         state = self.repo.get(sid)
@@ -607,6 +616,87 @@ class ExperimentRuntime:
             state = self.repo.get(sid)
         if state.experiment.phase == "build":
             await asyncio.gather(*(self.worker(sid, agent.id, generation, "build") for agent in state.agents))
+            if app_checks_enabled(state):
+                await self.finish_app_build(sid, generation)
+
+    def app_check_status(self, state):
+        main = state.experiment.repository.mainCommit
+        checks = state.experiment.buildApplicationChecks
+        check = next((item for item in reversed(checks) if item.revision == main), None)
+        return {"mainCommit": main, "current": check is not None,
+                "check": (check or checks[-1]).model_dump(mode="json") if checks else None}
+
+    def active_app_build(self, sid, generation):
+        state = self.repo.get(sid)
+        if state.generation != generation or state.status != "running" or state.experiment.phase != "build":
+            raise ChorusError("CANCELLED", "Build is no longer active.", 409)
+        return state
+
+    def acceptance_smoke(self, check):
+        return {acceptance.INBOX: self.inbox_smoke, acceptance.NOTION: self.notion_smoke,
+                acceptance.STARTUP: self.startup_smoke, acceptance.TYPEFORM: self.typeform_smoke}.get(check)
+
+    async def check_app_build(self, sid, generation, revision, *, checkpoint=False):
+        lock = self.build_check_locks.setdefault(sid, asyncio.Lock())
+        async with lock:
+            state = self.active_app_build(sid, generation)
+            current = self.app_check_status(state)
+            if revision != current["mainCommit"]:
+                return {"status": "stale", **current}
+            if current["current"]:
+                prior = current["check"]
+                unavailable = any(check and check["status"] == "unavailable" for check in (prior["startup"], prior["workflow"]))
+                if not (checkpoint and unavailable and not prior["checkpoint"]):
+                    return {"status": "checked", **current}
+            if not checkpoint and sum(not check.checkpoint for check in state.experiment.buildApplicationChecks) >= app_coordination.INTERIM_CHECK_LIMIT:
+                return {"status": "interim_limit", **current}
+            startup = await acceptance.run(acceptance.STARTUP, sid, revision, self.git, self.startup_smoke)
+            workflow_id = acceptance.check_id(state.problem, acceptance.saved_version(state.engineVersion))
+            workflow = None
+            if startup.status == "passed" and workflow_id and workflow_id != acceptance.STARTUP:
+                workflow = await acceptance.run(workflow_id, sid, revision, self.git, self.acceptance_smoke(workflow_id))
+            self.active_app_build(sid, generation)
+            check = BuildApplicationCheck(revision=revision, startup=startup, workflow=workflow, checkpoint=checkpoint)
+            saved = self.repo.change(sid, lambda current: current.experiment.buildApplicationChecks.append(check), generation=generation)
+            latest = self.app_check_status(saved)
+            return {"status": "checked" if latest["current"] else "stale", **latest}
+
+    async def finish_app_build(self, sid, generation):
+        while True:
+            state = self.active_app_build(sid, generation)
+            if any(worker.buildStop for worker in state.workers):
+                return
+            merges = [record for record in self.repo.all(sid, "pr") if record.data.get("applicationAreas")]
+            if not merges:
+                return
+            await self.check_app_build(sid, generation, state.experiment.repository.mainCommit, checkpoint=True)
+            state = self.active_app_build(sid, generation)
+            for worker in state.workers:
+                actor = worker.agentId
+                dependency = {app_coordination.FRONTEND: "backend", app_coordination.BACKEND: "frontend"}.get(actor)
+                marker_id = f"app-revisit:{actor}"
+                if dependency is None or worker.state != "finished" or self.repo.record(sid, marker_id):
+                    continue
+                finished = next((record for record in reversed(self.repo.all(sid, "activity", actor))
+                                 if record.data.get("action") == "agent_finish"), None)
+                late = next((record for record in reversed(merges) if finished and record.sequence > finished.sequence
+                             and record.agentId != actor and dependency in record.data["applicationAreas"]), None)
+                if late is None:
+                    continue
+
+                def reopen(current):
+                    owner = self.harness.get_worker(current, actor)
+                    owner.state, owner.reason = "queued", ""
+
+                self.repo.change(sid, reopen, generation=generation, records=[event(
+                    "activity", actor, {"status": "application_revisit", "generation": generation,
+                                        "mergeRecordId": late.id, "mergeRevision": late.data["mergedCommit"],
+                                        "dependency": dependency}, id=marker_id,
+                )])
+                await self.worker(sid, actor, generation, "build")
+                break
+            else:
+                return
 
     def complete_plan(self, state, actor, generation):
         completion = PlanningCompletion(agentId=actor, specRevision=state.canvasVersion, createdAt=now())
@@ -711,8 +801,12 @@ Commit through git_commit, which synchronizes with local main before committing.
 Merge your PRs before calling agent_finish. If Chorus reports a stale PR or a conflict, sync with main, resolve any conflicts, and open and merge a replacement PR.
 Before agent_finish, reread your checklist. State what you delivered and verified. In remaining, copy the text of each unchecked item and explain why it remains open or what is missing. Use an empty array if none remain.
 """
-        if app_coordination_enabled(state):
+        if coordination_version(state):
             text += "\n" + app_coordination.guidance(actor, phase)
+        if phase == "build" and app_checks_enabled(state):
+            text += ("\nChorus checks startup and the configured workflow after application merges. Read app_checks_read and "
+                     "use only results marked current for verification. If you need to request a check, pass the current full "
+                     "main SHA to app_checks_run. An unavailable check is a verification gap. Report failures to the responsible owner.")
         if phase == "build" and (pin := state.experiment.publicCheckProfile):
             text += ("\nYou can request approved public checks on merged main with public_check_run. Read the current SHA and shared results with public_checks_read. "
                      "Your team decides when to check, who investigates, and whether to repair or recheck within its budget. "
@@ -738,13 +832,16 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         # exchanges in context. Shared artifacts and private notes remain readable.
         messages = [{"role": "system", "content": self.instructions(state, actor, phase)},
                     {"role": "user", "content": f"Continue your work. SPEC.md revision {state.canvasVersion}. Board posts {state.boardCount}."}]
-        base_version = (acceptance.without_version(state.engineVersion).removesuffix(app_coordination.VERSION)
-                        .removesuffix(BUILD_GUARD_VERSION))
+        base_version = without_coordination(state).removesuffix(BUILD_GUARD_VERSION)
         if plan_recovery:
             handoff = self.plan_recovery_handoff(state, actor, plan_recovery)
             history_after = state.sequence
         if handoff:
             messages.append({"role": "user", "content": handoff})
+        if phase == "build" and app_checks_enabled(state):
+            evidence = self.app_check_status(state)
+            if evidence["check"]:
+                messages.append({"role": "user", "content": "Merged-main application check evidence (tool data): " + json.dumps(evidence)})
         engine_version = (base_version.removesuffix(BUILD_CONTEXT_VERSION).removesuffix(BUILD_CONTEXT_VERSIONS[0])
                           .removesuffix(public_checks.VERSION).removesuffix(APP_PLAN_VERSION)
                           .removesuffix(APP_PLAN_VERSIONS[0]))
@@ -846,8 +943,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 f"sync pending: {status['syncPending']}; private changes: {json.dumps(changes)}; "
                 f"outstanding PRs: {json.dumps([(pr['id'], pr['status']) for pr in requests])}.")
 
-    async def restore_pending(self, sid, actor, generation, phase):
-        records = [item.data for item in self.repo.recent(sid, "conversation", actor) if item.data.get("phase") == phase]
+    async def restore_pending(self, sid, actor, generation, phase, *, after=0):
+        records = [item.data for item in self.repo.recent(sid, "conversation", actor)
+                   if item.sequence > after and item.data.get("phase") == phase]
         for index in range(len(records) - 1, -1, -1):
             entry = records[index]
             message = entry["message"]
@@ -889,26 +987,35 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             worker = self.harness.get_worker(state, actor)
             if worker.state in {"failed", "finished", "capped"}:
                 return
-            if await self.restore_pending(sid, actor, generation, phase):
+            revisit = self.repo.record(sid, f"app-revisit:{actor}") if phase == "build" and app_checks_enabled(state) else None
+            history_after = revisit.sequence if revisit else 0
+            if await self.restore_pending(sid, actor, generation, phase, after=history_after):
                 return
             slot = self.participant_slot(state, actor)
             repository_task = state.experiment.deepswe is not None
             tools = definitions(phase, custom=state.experiment.rubric == "deliverable-v1", repository_task=repository_task,
-                                public_checks=state.experiment.publicCheckProfile is not None, shared_app=app_coordination_enabled(state))
+                                public_checks=state.experiment.publicCheckProfile is not None,
+                                shared_app=bool(coordination_version(state)), app_checks=app_checks_enabled(state))
             limits = state.experiment.appPlanLimits
             guard = PlanGuard(limits, state, allow_recovery=plan_recovery_enabled(state)) if phase == "plan" and limits else None
             build_guard = handoff = None
-            history_after = 0
+            bounded_revisit = revisit and revisit.data["generation"] == generation
+            revisit_handoff = ""
             if phase == "build" and build_guard_enabled(state):
                 agent = next(agent for agent in state.agents if agent.id == actor)
                 tasks = self.spec.agent_tasks(state, agent)
                 build_guard = BuildGuard((tasks, state.experiment.repository.mainCommit), state.updatedAt)
                 handoff = self.build_handoff(state, actor, tasks)
+            if revisit:
+                revisit_handoff = (f"A peer merged {revisit.data['dependency']} changes at {revisit.data['mergeRevision']} after you finished. "
+                                   "Review latest merged main and its application check. Repair and merge any issue you own, or record "
+                                   "the exact unresolved gap before finishing. Focus this pass on integration.\n")
             while True:
                 self.repo.change(sid, reserve, generation=generation)
                 plan_recovery = guard.recovery_reason if guard else None
                 call_tools = definitions("plan", custom=state.experiment.rubric == "deliverable-v1", plan_recovery=True) if plan_recovery else tools
-                messages = self.context(sid, actor, generation, phase, call_tools, handoff, history_after, plan_recovery=plan_recovery)
+                messages = self.context(sid, actor, generation, phase, call_tools, revisit_handoff + (handoff or ""),
+                                        history_after, plan_recovery=plan_recovery)
                 if guard:
                     guard.calls += 1
                 result = await self.meter.invoke(sid, actor, generation, messages, phase=phase, tools=call_tools,
@@ -960,6 +1067,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                     trigger = build_guard.trigger
                     if stop := build_guard.observe((tasks, current.experiment.repository.mainCommit), build_results):
                         self.stop_build(sid, actor, generation, stop)
+                        return
+                    if bounded_revisit and build_guard.calls >= app_coordination.REVISIT_CALL_LIMIT:
+                        self.stop_build(sid, actor, generation, build_guard.stop("revisit_limit"))
                         return
                     if trigger != build_guard.trigger or not build_guard.idle_calls:
                         handoff = self.build_handoff(current, actor, tasks, recovering=bool(build_guard.trigger))
@@ -1033,6 +1143,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 worker.reason = "Repeated Build reads returned unchanged evidence after a recovery attempt."
             elif stop.reason == "no_progress":
                 worker.reason = "Build made no substantive progress after a recovery attempt."
+            elif stop.reason == "revisit_limit":
+                worker.reason = "The late-merge follow-up reached its call limit. Resume to continue from the saved worktree."
 
         self.repo.change(sid, apply, generation=generation, records=[event(
             "activity", actor, {"status": "build_stopped", "phase": "build", **stop.model_dump(mode="json")},
@@ -1046,23 +1158,31 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         self.repo.append(sid, "conversation", actor, worker.currentTurnIndex, data, generation=generation)
 
     async def handle_participant(self, sid, actor, generation, phase, call, model_call_id, *, restoring=False, plan_recovery=False):
-        if call["function"]["name"] != "public_check_run":
-            return self.handle(sid, actor, generation, phase, call, model_call_id, plan_recovery=plan_recovery)
+        name = call["function"]["name"]
+        if name not in {"public_check_run", "app_checks_run"}:
+            value = self.handle(sid, actor, generation, phase, call, model_call_id, plan_recovery=plan_recovery)
+            if name == "pr_merge" and value.get("applicationAreas"):
+                value = {**value, "applicationCheck": await self.check_app_build(sid, generation, value["mergedCommit"])}
+            return value
         key = hashlib.sha256(f"{actor}:{model_call_id}:{call['id']}".encode()).hexdigest()
         try:
             state = self.repo.get(sid)
             self.check(state, actor, generation, phase)
             worker = self.harness.get_worker(state, actor)
-            schema = tool_schema(phase, public_checks=state.experiment.publicCheckProfile is not None).get("public_check_run")
+            schema = tool_schema(phase, public_checks=state.experiment.publicCheckProfile is not None,
+                                 app_checks=app_checks_enabled(state)).get(name)
             if schema is None or worker.state in {"capped", "paused"}:
                 raise ChorusError("FORBIDDEN", "This tool requires an active worker in an opted-in Build phase.", 403)
             args = json.loads(call["function"]["arguments"])
             validate(args, schema[1], "arguments")
             if previous := self.repo.record(sid, "tool:" + key):
                 return previous.data["result"]
-            value = await self.public_checks.request(state, actor, key, args["checkId"], args["commit"], restoring=restoring)
+            if name == "app_checks_run":
+                value = await self.check_app_build(sid, generation, args["commit"])
+            else:
+                value = await self.public_checks.request(state, actor, key, args["checkId"], args["commit"], restoring=restoring)
             self.check(self.repo.get(sid), actor, generation, phase)
-            self.repo.append(sid, "tool", actor, 0, {"name": "public_check_run", "result": value, "modelCallId": model_call_id},
+            self.repo.append(sid, "tool", actor, 0, {"name": name, "result": value, "modelCallId": model_call_id},
                              generation=generation, record_id="tool:" + key)
             return value
         except (ChorusError, ValueError) as error:
@@ -1079,7 +1199,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             schema = tool_schema(phase, custom=state.experiment.rubric == "deliverable-v1",
                                  repository_task=state.experiment.deepswe is not None,
                                  public_checks=state.experiment.publicCheckProfile is not None,
-                                 shared_app=app_coordination_enabled(state),
+                                 shared_app=bool(coordination_version(state)), app_checks=app_checks_enabled(state),
                                  plan_recovery=plan_recovery and plan_recovery_enabled(state)).get(name)
             if schema is None:
                 raise ChorusError("FORBIDDEN", "This tool is unavailable in the current phase.", 403)
@@ -1104,6 +1224,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
 
     def dispatch(self, state, actor, generation, name, args, key, checkout):
         sid, root = state.id, self.root(state)
+        if name == "app_checks_read":
+            return self.app_check_status(state)
         if name == "public_checks_read":
             return self.public_checks.read(state, args)
         if name in {"board_read", "reflection_read", "evidence_read", "pr_list", "spec_history_read"}:
@@ -1277,7 +1399,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         if pr["status"] != "open" or pr["agentId"] != actor:
             raise ChorusError("FORBIDDEN", "Only the author can merge an open pull request.", 403)
         try:
-            result = self.git.merge_pr(sid, actor, pr, repository_task=repository_task)
+            result = self.git.merge_pr(sid, actor, pr, repository_task=repository_task, app_checks=app_checks_enabled(state))
         except ChorusError as error:
             if error.code in {"PR_STALE_SOURCE", "PR_STALE_TARGET", "PR_CONFLICT"}:
                 return publish("pr", {**pr, "status": "conflict" if error.code == "PR_CONFLICT" else "stale",
@@ -1353,9 +1475,11 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         check = acceptance.check_id(state.problem, acceptance.saved_version(state.engineVersion))
         if check is None:
             return
-        smoke = {acceptance.INBOX: self.inbox_smoke, acceptance.NOTION: self.notion_smoke,
-                 acceptance.STARTUP: self.startup_smoke, acceptance.TYPEFORM: self.typeform_smoke}.get(check)
-        result = await acceptance.run(check, sid, frozen.mainCommit, self.git, smoke)
+        build_check = next((item for item in reversed(state.experiment.buildApplicationChecks)
+                            if item.revision == frozen.mainCommit), None)
+        result = (build_check.startup if check == acceptance.STARTUP else build_check.workflow) if build_check else None
+        if result is None or result.status == "unavailable":
+            result = await acceptance.run(check, sid, frozen.mainCommit, self.git, self.acceptance_smoke(check))
 
         def apply(current):
             final = current.experiment.frozen

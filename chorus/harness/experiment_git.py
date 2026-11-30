@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile, mkdtemp
 from typing import BinaryIO
 from uuid import uuid4
 
+from chorus.harness import app_coordination
 from chorus.harness.models import (
     ArtifactCheck, FrozenRepositoryIntegration, FrozenWorkerIntegration, FrozenWorktreeChanges,
     RepositoryCommitDiff, RepositoryEntry, RepositoryFile, RepositoryTree,
@@ -387,7 +388,7 @@ class ExperimentGit:
                     "targetCommit": target, "description": description, "taskIds": list(task_ids),
                     "diff": diff, "status": "open"}
 
-    def merge_pr(self, session_id: str, agent_id: str, pr: dict, *, repository_task: bool = False) -> dict:
+    def merge_pr(self, session_id: str, agent_id: str, pr: dict, *, repository_task: bool = False, app_checks: bool = False) -> dict:
         if pr["agentId"] != agent_id:
             raise ChorusError("FORBIDDEN", "Only the PR owner can merge this contribution.", 403)
         with self._locked(session_id) as session:
@@ -399,8 +400,12 @@ class ExperimentGit:
             merge_action = f"chorus merge {_identifier(pr['id'])} by {agent_id}"
             merged = {**pr, "status": "merged", "mergedCommit": source, "mergedBy": agent_id}
             reflog = _git(repo, "reflog", "show", "--format=%H%x00%gs", "refs/heads/main").stdout.splitlines()
-            if f"{source}\0{merge_action}: Fast-forward" in reflog:
-                return merged
+            for index, row in enumerate(reflog):
+                if row == f"{source}\0{merge_action}: Fast-forward":
+                    if app_checks:
+                        previous = reflog[index + 1].split("\0", 1)[0] if index + 1 < len(reflog) else target
+                        merged["applicationAreas"] = self._application_areas(repo, previous, source)
+                    return merged
             if self._head(path) != source:
                 raise ChorusError("PR_STALE_SOURCE", "The feature branch moved. Open a PR for its current commit.", 409)
             main = self._head(repo, "refs/heads/main")
@@ -415,6 +420,8 @@ class ExperimentGit:
                 raise ChorusError("WRONG_BRANCH", "The primary worktree must stay on main.", 409)
             if _git(repo, "status", "--porcelain").stdout:
                 raise ChorusError("PR_CONFLICT", "The primary worktree contains uncommitted changes.", 409)
+            if app_checks:
+                merged["applicationAreas"] = self._application_areas(repo, main, source)
             if _git(repo, "merge", "--ff-only", source, actor=agent_id, reflog=merge_action, check=False).returncode:
                 raise ChorusError("PR_CONFLICT", "Git could not integrate this PR cleanly into main.", 409)
             return merged
@@ -422,6 +429,11 @@ class ExperimentGit:
     def main_commit(self, session_id: str) -> str:
         with self._locked(session_id) as session:
             return self._head(session / "repository", "refs/heads/main")
+
+    @staticmethod
+    def _application_areas(repo: Path, before: str, after: str) -> list[str]:
+        paths = _git(repo, "diff", "--no-renames", "--name-only", "-z", before, after, "--", "frontend/", "backend/").stdout
+        return app_coordination.changed_areas(paths.split("\0"))
 
     @staticmethod
     def _worktree_changes(path: Path) -> list[str]:

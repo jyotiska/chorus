@@ -265,7 +265,7 @@ export type Reason2 = "repeated_reads" | "call_limit";
 export type Calls1 = number;
 export type Repeatedreadcalls = number;
 export type Lastprogressat = string;
-export type Reason3 = "repeated_reads" | "no_progress" | "reported_blocker";
+export type Reason3 = "repeated_reads" | "no_progress" | "reported_blocker" | "revisit_limit";
 export type Calls2 = number;
 export type Recoverycalls = number;
 export type Lastprogressat1 = string;
@@ -462,6 +462,9 @@ export type Maxruns = number;
 export type Policy = "agent-requested-v1";
 export type Callsperattempt = number;
 export type Repeatedreadcalls1 = number;
+export type Revision3 = string;
+export type Checkpoint = boolean;
+export type Buildapplicationchecks = BuildApplicationCheck[];
 export type Error1 = string;
 export type Createdat3 = string;
 export type Updatedat1 = string;
@@ -576,7 +579,7 @@ export type Agents10 = GeneratedPersona[];
 export type Problemid2 = string;
 export type Customstatement1 = string | null;
 export type Model6 = string;
-export type Revision3 = string;
+export type Revision4 = string;
 export type Path3 = string;
 export type Kind4 = "directory" | "file" | "link" | "submodule";
 export type Entries = RepositoryEntry[];
@@ -586,13 +589,13 @@ export type Size1 = number;
 export type Content = string | null;
 export type Patch = string;
 export type Truncated1 = boolean;
-export type Revision4 = number;
+export type Revision5 = number;
 export type Markdown = string;
 export type Completed = number;
 export type Total = number;
 export type Enabled = boolean;
 export type Availablerevision = string;
-export type Revision5 = string | null;
+export type Revision6 = string | null;
 export type State1 = "stopped" | "starting" | "running" | "failed";
 export type Error3 = string | null;
 export type Port = number;
@@ -1006,6 +1009,7 @@ export interface ExperimentState {
   deepswe: DeepSWERun | null;
   publicCheckProfile?: PublicCheckPin | null;
   appPlanLimits?: AppPlanLimits | null;
+  buildApplicationChecks?: Buildapplicationchecks;
 }
 export interface PlanningCompletion {
   agentId: Agentid6;
@@ -1160,6 +1164,12 @@ export interface PublicCheckCommand {
 export interface AppPlanLimits {
   callsPerAttempt: Callsperattempt;
   repeatedReadCalls: Repeatedreadcalls1;
+}
+export interface BuildApplicationCheck {
+  revision: Revision3;
+  startup: AcceptanceCheck;
+  workflow: AcceptanceCheck | null;
+  checkpoint: Checkpoint;
 }
 export interface RecordPage {
   records: Records;
@@ -1331,7 +1341,7 @@ export interface TeamGenerationRequest {
   model: Model6;
 }
 export interface RepositoryTree {
-  revision: Revision3;
+  revision: Revision4;
   entries: Entries;
   truncated: Truncated;
 }
@@ -1349,7 +1359,7 @@ export interface RepositoryCommitDiff {
   truncated: Truncated1;
 }
 export interface ExperimentTasks {
-  revision: Revision4;
+  revision: Revision5;
   markdown: Markdown;
   completed: Completed;
   total: Total;
@@ -1357,7 +1367,7 @@ export interface ExperimentTasks {
 export interface WorkspaceRuntime {
   enabled: Enabled;
   availableRevision: Availablerevision;
-  revision: Revision5;
+  revision: Revision6;
   state: State1;
   error: Error3;
   logs: Logs;

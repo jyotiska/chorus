@@ -147,7 +147,7 @@ class PlanningStop(Model):
 
 
 class BuildStop(Model):
-    reason: Literal["repeated_reads", "no_progress", "reported_blocker"]
+    reason: Literal["repeated_reads", "no_progress", "reported_blocker", "revisit_limit"]
     calls: int
     recoveryCalls: int
     lastProgressAt: str
@@ -358,6 +358,13 @@ class AcceptanceCheck(Model):
     optimalityGapMinutes: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class BuildApplicationCheck(Model):
+    revision: str
+    startup: AcceptanceCheck
+    workflow: AcceptanceCheck | None = None
+    checkpoint: bool = False
+
+
 class FrozenWorktreeChanges(Model):
     trackedChangeCount: int = Field(ge=0)
     untrackedFileCount: int = Field(ge=0)
@@ -520,6 +527,7 @@ class ExperimentState(Model):
     deepswe: DeepSWERun | None = None
     publicCheckProfile: PublicCheckPin | None = Field(default=None, exclude_if=lambda value: value is None)
     appPlanLimits: AppPlanLimits | None = Field(default=None, exclude_if=lambda value: value is None)
+    buildApplicationChecks: list[BuildApplicationCheck] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class HarnessSnapshot(Model):

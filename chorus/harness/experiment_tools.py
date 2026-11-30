@@ -63,7 +63,7 @@ JUDGE_TOOLS = {
 }
 
 
-def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, plan_recovery=False):
+def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False, plan_recovery=False):
     if phase == "verify":
         return {}
     if phase == "judge":
@@ -96,6 +96,9 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
         tools["submission_status"] = ("Inspect your private edits, branch and integrated main revision before handoff or finish.", parameters())
         tools["main_read"] = ("Read a committed shared file. Use the mainCommit from submission_status and offset 0 initially.",
                               parameters(path=S, revision=S, offset=I))
+    if phase == "build" and app_checks:
+        tools["app_checks_read"] = ("Read startup and workflow checks, including whether they cover current merged main.", parameters())
+        tools["app_checks_run"] = ("Check the current merged application. Use the full SHA from app_checks_read.", parameters(commit=S))
     if repository_task and phase == "build":
         tools["workspace_write"] = ("Write a UTF-8 file at a repository-relative path.", BUILD_TOOLS["workspace_write"][1])
         tools["workspace_delete"] = ("Delete a regular file in your worktree.", parameters(path=S))
@@ -108,11 +111,12 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
     return tools
 
 
-def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, plan_recovery=False):
+def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False, plan_recovery=False):
     return [
         {"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
         for name, (description, schema) in tool_schema(phase, custom=custom, repository_task=repository_task,
-                                                       public_checks=public_checks, shared_app=shared_app, plan_recovery=plan_recovery).items()
+                                                       public_checks=public_checks, shared_app=shared_app, app_checks=app_checks,
+                                                       plan_recovery=plan_recovery).items()
     ]
 
 

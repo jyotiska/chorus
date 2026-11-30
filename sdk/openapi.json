@@ -3491,6 +3491,41 @@
         ],
         "title": "ArtifactCheck"
       },
+      "BuildApplicationCheck": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "startup": {
+            "$ref": "#/components/schemas/AcceptanceCheck"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcceptanceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkpoint": {
+            "type": "boolean",
+            "title": "Checkpoint",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "startup",
+          "workflow",
+          "checkpoint"
+        ],
+        "title": "BuildApplicationCheck"
+      },
       "BuildStop": {
         "properties": {
           "reason": {
@@ -3498,7 +3533,8 @@
             "enum": [
               "repeated_reads",
               "no_progress",
-              "reported_blocker"
+              "reported_blocker",
+              "revisit_limit"
             ],
             "title": "Reason"
           },
@@ -5283,6 +5319,13 @@
                 "type": "null"
               }
             ]
+          },
+          "buildApplicationChecks": {
+            "items": {
+              "$ref": "#/components/schemas/BuildApplicationCheck"
+            },
+            "type": "array",
+            "title": "Buildapplicationchecks"
           }
         },
         "additionalProperties": false,

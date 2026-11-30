@@ -114,7 +114,9 @@ const experimentPortraits: Partial<Record<string, { id: string; background: stri
 };
 
 type SpecSection = "document" | "tasks" | "history";
-type SpecMarkdown = { section: SpecSection; agents: Persona[]; owner?: string };
+type Worker = HarnessSnapshot["workers"][number];
+type TaskGap = Worker["remainingTasks"][number];
+type SpecMarkdown = { section: SpecSection; agents: Persona[]; owner?: string; workers?: Worker[] };
 const specParser = unified().use(remarkParse).use(remarkGfm).freeze();
 
 function checklistItems(list: List): ListItem[] {
@@ -146,8 +148,29 @@ function specTaskGroups(checklist: RootContent[], agents: Persona[]) {
   return groups;
 }
 
-function remarkSpec({ section, agents, owner }: SpecMarkdown) {
-  return (tree: Root) => {
+function markTaskStatuses(items: ListItem[], markdown: string, gaps: TaskGap[]) {
+  const reasons = new Map(gaps.map(({ task, reason }) => [task, reason]));
+  for (const item of items) {
+    if (typeof item.checked !== "boolean") continue;
+    const position = item.children[0]?.position;
+    const source = position && markdown.slice(position.start.offset, position.end.offset)
+      .replace(/^\[[ xX]\]\s+/, "").trim().replace(/\s+/g, " ");
+    const reason = !item.checked && (reasons.get(source ?? "") ?? reasons.get(taskLabel(item).trim().replace(/\s+/g, " ")));
+    item.data = { ...item.data, hProperties: {
+      "data-task-status": item.checked ? "Checked off" : reason ? "Left open" : "Open",
+      ...(reason && { "data-task-reason": reason }),
+    } };
+  }
+}
+
+function remarkAgentTasks(gaps: TaskGap[]) {
+  return (tree: Root, file: { value: unknown }) => {
+    markTaskStatuses(tree.children.flatMap((node) => node.type === "list" ? checklistItems(node) : []), String(file.value), gaps);
+  };
+}
+
+function remarkSpec({ section, agents, owner, workers }: SpecMarkdown) {
+  return (tree: Root, file: { value: unknown }) => {
     const product = tree.children.findIndex((node) => specHeading(node, 2) === "Product specification");
     const tasks = tree.children.findIndex((node) => specHeading(node, 2) === "Task Distribution");
     const history = tree.children.findIndex((node) => specHeading(node, 2) === "Change log");
@@ -181,6 +204,8 @@ function remarkSpec({ section, agents, owner }: SpecMarkdown) {
         include = !owner || group?.agent.id === owner;
         if (group && include) {
           const { agent, items } = group;
+          const worker = workers?.find(({ agentId }) => agentId === agent.id);
+          markTaskStatuses(items, String(file.value), worker?.state === "finished" ? worker.remainingTasks : []);
           node.children = [{ type: "text", value: agent.name }];
           node.data = { ...node.data, hProperties: { "data-owner": agent.id, "data-task-total": items.length,
             "data-task-done": items.filter((item) => item.checked).length } };
@@ -193,10 +218,25 @@ function remarkSpec({ section, agents, owner }: SpecMarkdown) {
   };
 }
 
-function Markdown({ children, spec, tasks }: { children: string; spec?: SpecMarkdown; tasks?: boolean }) {
-  return <div className={`${styles.markdown}${spec || tasks ? ` ${styles.specDocument}` : ""}`}><ReactMarkdown remarkPlugins={spec ? [remarkGfm, [remarkSpec, spec]] : [remarkGfm]} skipHtml components={{
+function Markdown({ children, spec, taskGaps }: { children: string; spec?: SpecMarkdown; taskGaps?: TaskGap[] }) {
+  const taskView = spec?.section === "tasks" || taskGaps !== undefined;
+  return <div className={`${styles.markdown}${spec || taskView ? ` ${styles.specDocument}` : ""}`}><ReactMarkdown
+    remarkPlugins={spec ? [remarkGfm, [remarkSpec, spec]] : taskGaps ? [remarkGfm, [remarkAgentTasks, taskGaps]] : [remarkGfm]}
+    skipHtml components={{
     img: ({ alt }) => <span>{alt || "Image omitted"}</span>,
     pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
+    ...(taskView && {
+      input: () => null,
+      li: ({ children, className, node }) => {
+        const status = node?.properties["data-task-status"];
+        const reason = node?.properties["data-task-reason"];
+        return typeof status !== "string" ? <li className={className}>{children}</li> :
+          <li className={styles.taskStatusRow}>
+            <span className={styles.taskStatus} data-checked={status === "Checked off"}>{status}</span>
+            <div>{children}{typeof reason === "string" && <p className={styles.taskGapReason}>{reason}</p>}</div>
+          </li>;
+      },
+    }),
     ...(spec && {
       h1: ({ children }) => children === "SPEC.md" ? null : <h1>{children}</h1>,
       h3: ({ children, node }) => {
@@ -204,7 +244,7 @@ function Markdown({ children, spec, tasks }: { children: string; spec?: SpecMark
         const total = Number(node?.properties["data-task-total"]);
         return agent ? <h3 className={styles.specOwner}>
           <span aria-hidden="true"><AgentAvatar agent={agent} agents={spec.agents} size={18} /></span><span>{children}</span>
-          <small>{total ? `${node?.properties["data-task-done"]} of ${total} done` : "No tasks"}</small>
+          <small>{total ? `${node?.properties["data-task-done"]} of ${total} checked off` : "No tasks"}</small>
         </h3> : <h3>{children}</h3>;
       },
       p: ({ children }) => {
@@ -762,7 +802,7 @@ function ExperimentSpecView({ snapshot }: { snapshot: HarnessSnapshot }) {
     </div>
     {specViews.map((item) => <div key={item} className={styles.specContent} role="region" aria-label={`Specification ${item.toLowerCase()}`} tabIndex={0} hidden={view !== item}>
       {item === "Changes" ? <SpecTimeline snapshot={snapshot} /> : snapshot.canvas
-        ? <Markdown spec={{ section: item === "Document" ? "document" : "tasks", agents: snapshot.agents, owner }}>{snapshot.canvas}</Markdown>
+        ? <Markdown spec={{ section: item === "Document" ? "document" : "tasks", agents: snapshot.agents, owner, workers: snapshot.workers }}>{snapshot.canvas}</Markdown>
         : <p className={styles.empty}>The team’s specification will appear here.</p>}
     </div>)}
   </section>;
@@ -1162,7 +1202,7 @@ function experimentWorkerStatus(snapshot: HarnessSnapshot, worker: HarnessSnapsh
   const phase = snapshot.experiment?.phase;
   if (worker.state === "failed") return { label: "Failed", tone: "failed" };
   if (phase === "plan" && (planned || worker.state === "finished")) return { label: "Finished planning", tone: "finished" };
-  if (worker.state === "finished") return { label: phase === "build" ? "Finished building" : "Finished", tone: "finished" };
+  if (worker.state === "finished") return { label: "Build finished", tone: "finished" };
   if (snapshot.status === "killed" || snapshot.status === "stopped") return { label: "Stopped", tone: "idle" };
   if (snapshot.status === "stopping") return { label: "Stopping", tone: "waiting" };
   if (phase === "plan" && worker.planningStop) return { label: "Planning blocked", tone: "blocked" };
@@ -1248,7 +1288,7 @@ function ParticipantsRoster({ snapshot, select }: { snapshot: HarnessSnapshot; s
               {number(progressStop.calls)} calls this attempt · {worker.buildStop ? "Last progress" : "Last new evidence"} <Timestamp value={progressStop.lastProgressAt} format="relative" />
             </span>}
             {experiment ? <span className={styles.participantTasks}>
-              {total ? <><span>{completed}/{total} tasks done</span>{status.tone === "finished" && completed < total && <span>{total - completed} open</span>}</>
+              {total ? <><span>{completed}/{total} checked off</span>{completed < total && <span>{total - completed} open</span>}</>
                 : total === 0 ? "No tasks assigned" : "View tasks"}
               <span aria-hidden="true" className={styles.participantArrow}>›</span>
             </span> : <span className={styles.participantTurn}>
@@ -1304,15 +1344,11 @@ function AgentTasks({ snapshot, agent }: { snapshot: HarnessSnapshot; agent: Per
       <button type="button" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry tasks</button>
     </div>}
     {tasks ? tasks.markdown ? <>
-      <p role="status">{tasks.total ? `${tasks.completed} of ${tasks.total} complete` : "Completion status wasn’t recorded for this list."}</p>
-      <Markdown tasks>{tasks.markdown}</Markdown>
+      <p role="status">{tasks.total ? `${tasks.completed} checked off · ${tasks.total - tasks.completed} open` : "Completion status wasn’t recorded for this list."}</p>
+      <Markdown taskGaps={worker.state === "finished" ? worker.remainingTasks : []}>{tasks.markdown}</Markdown>
     </> :
       <p className={styles.muted}>No to-do items recorded in SPEC.md.</p> :
       !error && <p role="status">Loading tasks…</p>}
-    {worker.remainingTasks.length > 0 && <>
-      <h3>Why items remain open</h3>
-      <ul>{worker.remainingTasks.map(({ task, reason }) => <li key={task}><strong>{task}</strong> · {reason}</li>)}</ul>
-    </>}
   </section>;
 }
 
@@ -1601,6 +1637,7 @@ function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
   const qualityLabel = custom ? "Deliverable quality" : "Application quality";
   const frozen = experiment.frozen;
   const acceptance = frozen?.acceptanceCheck;
+  const buildCheck = experiment.buildApplicationChecks?.at(-1);
   const artifacts = experiment.deliverablePlan?.outputs.map((output, index) => ({ output, check: frozen?.artifactChecks[index], index }))
     .sort((a, b) => Number(b.output.primary) - Number(a.output.primary));
   const [evidence, setEvidence] = useState<EvidenceSelection | null>(null);
@@ -1635,6 +1672,24 @@ function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
         </p>
       )}
       {experiment.frozen && experiment.publicCheckProfile && <PublicChecksPanel snapshot={snapshot} />}
+      {buildCheck && (
+        <section className={styles.resultsSection} aria-labelledby="experiment-build-check">
+          <h3 id="experiment-build-check">Latest Build check</h3>
+          <p className={styles.resultsProvenance}>
+            {buildCheck.revision === experiment.repository.mainCommit ? "Current main" : "Earlier main"}{" "}
+            <code title={buildCheck.revision}>{buildCheck.revision.slice(0, 12)}</code>
+          </p>
+          {[buildCheck.startup, buildCheck.workflow].map((check) => check && (
+            <div key={check.id}>
+              <p>
+                <strong>{acceptanceLabels[check.id]}</strong>
+                {" · "}{check.status === "passed" ? "Passed" : check.status === "failed" ? "Failed" : "Unavailable"}
+              </p>
+              <p>{check.detail}</p>
+            </div>
+          ))}
+        </section>
+      )}
       {acceptance && (
         <section className={styles.resultsSection} aria-labelledby="experiment-acceptance">
           <h3 id="experiment-acceptance">Acceptance check</h3>

@@ -136,4 +136,4 @@ async def run(id, sid, revision, git, smoke):
         # The objective verdict remains independent of judge availability and vice versa.
         pass
     return AcceptanceCheck(id=id, revision=revision, status="unavailable",
-                           detail="Chorus could not collect an acceptance result for this frozen revision.")
+                           detail="Chorus could not collect a check result for this revision.")

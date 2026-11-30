@@ -203,6 +203,175 @@ async def test_preset_app_team_reads_merged_contract_from_a_stale_worktree(store
         await svc.close()
 
 
+@pytest.mark.parametrize("expire_revisit", [False, True])
+async def test_app_build_rechecks_late_merge_and_bounds_owner_followup(store, starter, monkeypatch, expire_revisit):
+    frontend, backend = app_coordination.FRONTEND, app_coordination.BACKEND
+    revisits = {frontend: 0, backend: 0}
+    startup_runs, workflow_runs = [], []
+    finish = tool("agent_finish", reason="Reviewed the merged application.", remaining=[])
+    resumed = False
+
+    async def provider(model, messages, **options):
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        actor = re.search(r"Your identifier is ([a-z-]+)\.", messages[0]["content"])[1]
+        check_handoff = next((m["content"] for m in messages if m["content"].startswith("A peer merged")), "")
+        previous = prior_tools(messages)
+        if check_handoff:
+            revisits[actor] += 1
+            if actor == backend:
+                assert "frontend changes" in check_handoff
+                return result(finish)
+            assert "backend changes" in check_handoff
+            if expire_revisit and not resumed:
+                return result(tool("app_checks_read"))
+            if not previous or previous[-1].get("current"):
+                evidence = next(m["content"] for m in messages if m["content"].startswith("Merged-main application check"))
+                assert '"current": true' in evidence
+                assert "Inbox returned HTTP 401." in evidence
+                return result(tool("workspace_write", path="frontend/client.js", content="sendIdentity()\n"),
+                              tool("git_commit", message="Send the agreed Inbox identity"),
+                              tool("pr_open", description="Repair the Inbox request", tasks=[]))
+            if previous[-1].get("status") == "open":
+                return result(tool("pr_merge", id=previous[-1]["id"]))
+            assert previous[-1]["applicationCheck"]["check"]["workflow"]["status"] == "passed"
+            return result(finish)
+        if actor == frontend:
+            return result(finish)
+        if not previous:
+            await wait_until(svc, sid, lambda state: svc.get_worker(state, frontend).state == "finished")
+            return result(tool("workspace_write", path="backend/API.md", content="Inbox requires an identity header.\n"),
+                          tool("git_commit", message="Publish the Inbox contract"),
+                          tool("pr_open", description="Publish workflow dependency", tasks=[]))
+        if previous[-1].get("status") == "open":
+            return result(tool("pr_merge", id=previous[-1]["id"]))
+        assert previous[-1]["applicationCheck"]["check"]["workflow"]["status"] == "failed"
+        return result(finish)
+
+    async def startup(sid, revision):
+        assert svc.repo.get(sid).experiment.phase == "build"
+        startup_runs.append(revision)
+        return {"revision": revision, "status": "passed", "detail": "Both services started."}
+
+    async def workflow(sid, revision):
+        assert svc.repo.get(sid).experiment.phase == "build"
+        workflow_runs.append(revision)
+        try:
+            svc.experiments.git.artifact_bytes(sid, revision, "frontend/client.js")
+        except ChorusError as error:
+            assert error.code == "NOT_FOUND"
+            return {"revision": revision, "status": "failed", "detail": "Inbox returned HTTP 401."}
+        return {"revision": revision, "status": "passed", "detail": "Created an Inbox task."}
+
+    async def judge(sid, generation):
+        snapshot = svc.repo.get(sid)
+        assert snapshot.experiment.frozen.acceptanceCheck.status == "passed"
+
+    svc = HarnessService(store, provider)
+    try:
+        sid = create(svc, [frontend, backend]).id
+        engine = svc.experiments
+        engine.startup_smoke, engine.inbox_smoke = startup, workflow
+        monkeypatch.setattr(engine, "judge", judge)
+        command(svc, sid, "start")
+        await engine.tasks[sid]
+        if expire_revisit:
+            paused = svc.repo.get(sid)
+            assert paused.status == "paused" and paused.experiment.frozen is None
+            stopped = svc.get_worker(paused, frontend).buildStop
+            assert stopped.reason == "revisit_limit"
+            assert stopped.calls == revisits[frontend] == app_coordination.REVISIT_CALL_LIMIT
+            resumed = True
+            command(svc, sid, "resume")
+            await engine.tasks[sid]
+
+        snapshot = svc.repo.get(sid)
+        checked = snapshot.experiment.buildApplicationChecks
+        assert [item.workflow.status for item in checked] == ["failed", "passed"]
+        assert startup_runs == workflow_runs == [item.revision for item in checked]
+        frozen = snapshot.experiment.frozen
+        assert frozen.mainCommit == checked[-1].revision
+        assert frozen.acceptanceCheck == checked[-1].workflow
+        assert [item.aheadOfMainCount for item in frozen.repositoryIntegration.worktrees] == [0, 0]
+        markers = [row for row in svc.repo.all(sid, "activity") if row.data.get("status") == "application_revisit"]
+        assert [row.agentId for row in markers] == [frontend, backend]
+        assert markers[0].data["mergeRevision"] == checked[0].revision
+        assert markers[1].data["mergeRevision"] == frozen.mainCommit
+    finally:
+        await svc.close()
+
+
+async def test_app_build_checkpoint_checks_latest_main_after_interim_limit(store, starter, model, monkeypatch):
+    monkeypatch.setattr(app_coordination, "INTERIM_CHECK_LIMIT", 1)
+    frontend, backend = app_coordination.FRONTEND, app_coordination.BACKEND
+    first_started, release_first = asyncio.Event(), asyncio.Event()
+    checked = []
+    svc = HarnessService(store, model)
+    engine = svc.experiments
+    state = engine.create(ExperimentConfig(problemId="linear", participantIds=[frontend, backend]))
+    sid, generation = state.id, state.generation
+
+    async def startup(sid, revision):
+        checked.append(revision)
+        if len(checked) == 1:
+            first_started.set()
+            await release_first.wait()
+            return {"revision": revision, "status": "failed", "detail": "Backend exited."}
+        return {"revision": revision, "status": "passed", "detail": "Both services started."}
+
+    def begin_build(current):
+        current.status, current.experiment.phase = "running", "build"
+
+    async def call(actor, name, **args):
+        return await engine.handle_participant(sid, actor, generation, "build", tool(name, **args), str(uuid4()))
+
+    async def open_pr(actor, path):
+        assert "error" not in await call(actor, "workspace_write", path=path, content="test content")
+        assert "error" not in await call(actor, "git_commit", message="Write " + path)
+        pr = await call(actor, "pr_open", description="Publish " + path, tasks=[])
+        return pr["id"]
+
+    first = second = None
+    try:
+        svc.repo.change(sid, begin_build)
+        engine.startup_smoke = startup
+        doc = await open_pr(frontend, "frontend/README.md")
+        docs_merge = await call(frontend, "pr_merge", id=doc)
+        assert docs_merge["applicationAreas"] == []
+        assert not checked
+
+        prior = await open_pr(frontend, "frontend/client.js")
+        first = asyncio.create_task(call(frontend, "pr_merge", id=prior))
+        await asyncio.wait_for(first_started.wait(), timeout=3)
+        current = await open_pr(backend, "backend/server.js")
+        second = asyncio.create_task(call(backend, "pr_merge", id=current))
+        await wait_until(svc, sid, lambda snapshot: snapshot.experiment.repository.mainCommit != checked[0])
+        release_first.set()
+        superseded, limited = await asyncio.gather(first, second)
+        assert superseded["applicationCheck"]["status"] == "stale"
+        assert not superseded["applicationCheck"]["current"]
+        assert limited["applicationCheck"]["status"] == "interim_limit"
+        main = limited["mergedCommit"]
+        preceding = await call(backend, "app_checks_run", commit=superseded["mergedCommit"])
+        assert preceding["status"] == "stale"
+        assert len(checked) == 1
+
+        await engine.finish_app_build(sid, generation)
+        evidence = await call(backend, "app_checks_read")
+        assert evidence["current"] and evidence["check"]["checkpoint"]
+        assert evidence["check"]["startup"]["status"] == "passed"
+        assert evidence["check"]["workflow"] is None
+        engine.freeze(sid, generation)
+        await engine.check_acceptance(sid, generation)
+        frozen = svc.repo.get(sid).experiment.frozen
+        assert checked == [superseded["mergedCommit"], main]
+        assert frozen.mainCommit == frozen.acceptanceCheck.revision == main
+    finally:
+        release_first.set()
+        await asyncio.gather(*(task for task in (first, second) if task is not None), return_exceptions=True)
+        await svc.close()
+
+
 async def test_todoist_acceptance_survives_failed_judge_and_export(store, starter, model, monkeypatch):
     svc = HarnessService(store, model)
     app = create_app(call=model)
@@ -1132,6 +1301,12 @@ async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_
     svc = HarnessService(store, provider)
     try:
         sid = create(svc).id
+
+        def pin_legacy_coordination(state):
+            state.engineVersion = state.engineVersion.replace(app_coordination.VERSION, app_coordination.LEGACY_VERSION)
+            state.promptVersion = state.promptVersion.replace(app_coordination.VERSION, app_coordination.LEGACY_VERSION)
+
+        svc.repo.change(sid, pin_legacy_coordination)
         command(svc, sid, "start")
         paused = await wait_until(svc, sid, lambda state: state.status == "paused")
         assert paused.experiment.phase == "build"
