@@ -35,6 +35,7 @@ function ModelPicker({
   id,
   label,
   value,
+  selectedLabel,
   select,
   warning,
   note,
@@ -44,6 +45,7 @@ function ModelPicker({
   id: string;
   label: string;
   value: string;
+  selectedLabel?: string;
   select: (value: string) => void;
   warning?: string;
   note?: string | null;
@@ -62,7 +64,7 @@ function ModelPicker({
             note ? `${id}-note` : undefined,
           ].filter(Boolean).join(" ") || undefined}
         >
-          <SelectValue />
+          <SelectValue>{selectedLabel}</SelectValue>
         </SelectTrigger>
         <SelectContent className="model-options" align="end" alignItemWithTrigger={false}>
           {options.map((item) => (
@@ -150,10 +152,9 @@ export function Launcher({
   const selectedJudgeModel = catalog.models.find(
     (item) => item.id === (judgeModel ?? model),
   );
-  const modelOptions = catalog.models.map((item) => ({
-    value: item.id,
-    label: item.label + (item.available === false ? " · unavailable" : ""),
-  }));
+  const modelOptions = catalog.models
+    .filter((item) => !item.hiddenFromPicker)
+    .map((item) => ({ value: item.id, label: item.label + (item.available === false ? " · unavailable" : "") }));
   const modelWarning = selectedModel?.available === false
     ? selectedModel.unavailableReason || "This model is unavailable."
     : undefined;
@@ -232,7 +233,10 @@ export function Launcher({
     setGenerationError("");
     setError("");
     try {
-      const team = await harness.generateTeam({ problemId: problem.id, model, ...(custom ? { customStatement } : {}) }, controller.signal);
+      const team = await harness.generateTeam(
+        { problemId: problem.id, model: selectedModel.id, ...(custom ? { customStatement } : {}) },
+        controller.signal,
+      );
       if (generationRequest.current !== controller) return;
       setGenerated({ team, problemId: problem.id, statement });
       setRoster(team.agents.map((agent) => agent.id));
@@ -282,6 +286,7 @@ export function Launcher({
       id="judge-model"
       label="Judge model"
       value={judgeModel ?? model}
+      selectedLabel={selectedJudgeModel?.hiddenFromPicker ? selectedJudgeModel.label : undefined}
       select={setJudgeModel}
       warning={judgeWarning}
       note={judgeUsesAgentModel ? undefined : selectedJudgeModel?.compatibilityNote}
@@ -407,6 +412,7 @@ export function Launcher({
             id="run-model"
             label={experiment ? "Agent model" : "Model"}
             value={model}
+            selectedLabel={selectedModel?.hiddenFromPicker ? selectedModel.label : undefined}
             select={(value) => { if (value !== model) cancelGeneration(); setModel(value); }}
             warning={modelWarning}
             note={selectedModel?.compatibilityNote}

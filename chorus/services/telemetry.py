@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from chorus.contracts import CallMetrics, ResponseContext, Snapshot, TurnTelemetry
 from chorus.llm.caching import CACHE_SCOPE
+from chorus.llm.model_ids import DEEPSEEK_FLASH, GLM_FLASH, LEGACY_DEEPSEEK_FLASH, LEGACY_GLM_FLASH
 from chorus.llm.transport import CONTEXT_TOKENS, input_estimate
 from chorus.llm.usage import count
 
@@ -18,10 +19,10 @@ CALL_OPERATION: ContextVar[str] = ContextVar("chorus_call_operation", default=""
 CAPABILITY_VERSION = "2026-11-01"
 logger = logging.getLogger("chorus.usage")
 # Documented model maxima; the existing, smaller Chorus cap remains enforced.
-# Sources: OpenAI model page and OpenRouter /api/v1/models, 1 November 2026.
+# Sources: OpenAI, OpenRouter, and Jarvis Labs model specifications.
 MODEL_WINDOWS = {"gpt-6-luna": 1_050_000, "gpt-6.1-terra": 1_050_000, "gpt-6.2-sol": 1_050_000,
-                 "deepseek/deepseek-v4.1-flash-1017": 1_048_576,
-                 "minimax/minimax-m3.1-flash": 1_048_576, "z-ai/glm-5.3-flash": 1_048_576}
+                 DEEPSEEK_FLASH: 1_048_576, LEGACY_DEEPSEEK_FLASH: 1_048_576,
+                 GLM_FLASH: 1_048_576, LEGACY_GLM_FLASH: 1_048_576, "minimax/minimax-m3.1-flash": 1_048_576}
 
 
 class TrackedCall:
@@ -74,17 +75,18 @@ class TrackedCall:
 
     async def __call__(self, model, messages, **options):
         from chorus.llm.openai import OpenAITransport
-        from chorus.llm.openrouter import OpenRouterTransport, REASONING_MODELS, REASONING_ALLOWANCE
+        from chorus.llm.chat_completions import ChatCompletionsTransport
         from chorus.llm.transport import OllamaTransport
         transport = self.call.transport(model) if hasattr(self.call, "transport") else self.call
-        route = "openai" if isinstance(transport, OpenAITransport) else "openrouter" if isinstance(transport, OpenRouterTransport) else "ollama" if isinstance(transport, OllamaTransport) else "unknown"
-        reserve = options.get("output", 300) + (REASONING_ALLOWANCE if route == "openrouter" and model in REASONING_MODELS else 0)
+        is_chat = isinstance(transport, ChatCompletionsTransport)
+        route = transport.route if is_chat else "openai" if isinstance(transport, OpenAITransport) else "ollama" if isinstance(transport, OllamaTransport) else "unknown"
+        reserve = options.get("output", 300) + (transport.reasoning_allowance(model) if is_chat else 0)
         from chorus.llm.structured import strict_schema
         schema = options.get("format")
-        if schema is not None and route in {"openai", "openrouter"}:
+        if schema is not None and (is_chat or route == "openai"):
             schema = strict_schema(schema)
         estimate = input_estimate(messages, schema)
-        model_window = MODEL_WINDOWS.get(model) if route in {"openai", "openrouter"} else CONTEXT_TOKENS if route == "ollama" else None
+        model_window = MODEL_WINDOWS.get(model) if is_chat or route == "openai" else CONTEXT_TOKENS if route == "ollama" else None
         cap = min(CONTEXT_TOKENS, model_window or CONTEXT_TOKENS)
         context = ResponseContext(modelWindowTokens=model_window, configuredWindowTokens=CONTEXT_TOKENS,
                                   effectiveWindowTokens=cap, inputTokens=estimate, inputSource="estimated",

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { showLocalFixtures } from "./catalog-fixtures";
 import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ request }) => {
@@ -24,13 +25,14 @@ test.beforeEach(async ({ request }) => {
   }
 });
 
-test("Luna defaults, relevant agents auto-select, and user edits survive renders", async ({
+test("DeepSeek defaults, relevant agents auto-select, and user edits survive renders", async ({
   page,
 }) => {
+  await showLocalFixtures(page);
   await page.goto("/");
   await expect(
     page.getByRole("combobox", { name: "Model", exact: true }),
-  ).toContainText("GPT-6-Luna");
+  ).toContainText("DeepSeek V4.1 Flash 1017");
   await page.getByRole("button", { name: "Edit team", exact: true }).click();
   await expect(page.getByRole("checkbox", { name: /^Select / })).toHaveCount(
     50,
@@ -102,6 +104,7 @@ test("actual tool loop completes with concise mentions, summaries, usage, and fi
   page,
   request,
 }) => {
+  await showLocalFixtures(page);
   await request.post("http://127.0.0.1:11436/reset", {
     data: { harnessDelayMs: 250 },
   });
@@ -562,6 +565,7 @@ test("a long board holds the reading position through incoming posts and a phone
 test("a failed Start can retry the created run without duplicating it", async ({
   page,
 }) => {
+  await showLocalFixtures(page);
   let creations = 0,
     commands = 0;
   await page.route("**/api/chorus/v2/sessions", (route) => {

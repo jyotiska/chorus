@@ -24,6 +24,7 @@ from chorus.harness.models import (
     RepositoryCommitDiff, RepositoryEntry, RepositoryFile, RepositoryTree,
 )
 from chorus.harness.experiment_paths import experiment_output_path
+from chorus.harness.experiment_tools import file_path, write_file
 from chorus.services.errors import ChorusError
 
 
@@ -388,7 +389,54 @@ class ExperimentGit:
                     "targetCommit": target, "description": description, "taskIds": list(task_ids),
                     "diff": diff, "status": "open"}
 
-    def merge_pr(self, session_id: str, agent_id: str, pr: dict, *, repository_task: bool = False, app_checks: bool = False) -> dict:
+    def restore_file(self, session_id: str, agent_id: str, relative: str, revision: str) -> dict:
+        if not _OBJECT_ID.fullmatch(revision):
+            raise ValueError("Use a full commit ID on main or your branch.")
+        with self._locked(session_id) as session:
+            path, _ = self._branch(session, agent_id)
+            target = file_path(path, relative, repository_task=True)
+            main = self._head(path, "refs/heads/main")
+            head = self._head(path)
+            if _git(path, "cat-file", "-t", revision, check=False).stdout.strip() != "commit" or not (
+                self._ancestor(path, revision, main) or self._ancestor(path, revision, head)
+            ):
+                raise ValueError("The revision must be on main or your branch.")
+            entry = self._artifact_entry(path, revision, target.relative_to(path).as_posix())
+            if not entry or entry[0] not in {b"100644", b"100755"} or (target.exists() and not target.is_file()):
+                raise ValueError("Choose a tracked regular file at the specified revision.")
+            if int(_git(path, "cat-file", "-s", entry[2]).stdout) > _MAX_STARTER_FILE:
+                raise ValueError("This file exceeds the 5 MiB restore limit.")
+            content = _git(path, "cat-file", "blob", entry[2], binary=True).stdout
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_file(target, content, int(entry[0], 8) & 0o777)
+            return {"path": relative, "revision": revision, "bytes": len(content)}
+
+    @staticmethod
+    def _destructive_paths(repo, before, after):
+        diff = _git(repo, "diff", "--raw", "-z", "--no-abbrev", "--no-ext-diff", "--find-renames=100%",
+                    before, after, "--", binary=True).stdout
+        entries = iter(diff.rstrip(b"\0").split(b"\0")) if diff else iter(())
+        paths = []
+        for header in entries:
+            old_mode, new_mode, old_blob, new_blob, status = header.split()
+            path = os.fsdecode(next(entries))
+            if status.startswith((b"R", b"C")):
+                next(entries)
+                continue
+            if old_mode not in {b":100644", b":100755"}:
+                continue
+            if new_mode not in {b"100644", b"100755"}:
+                paths.append(path)
+            elif old_blob != new_blob:
+                old_size = int(_git(repo, "cat-file", "-s", old_blob.decode()).stdout)
+                new_size = int(_git(repo, "cat-file", "-s", new_blob.decode()).stdout)
+                if old_size and (new_size == 0 or (old_size - new_size >= 512 and new_size * 4 <= old_size)):
+                    paths.append(path)
+        return paths
+
+    def merge_pr(self, session_id: str, agent_id: str, pr: dict, *, repository_task: bool = False,
+                 app_checks: bool = False, safe_publication: bool = False,
+                 confirmation: tuple[list[str], str] | None = None) -> dict:
         if pr["agentId"] != agent_id:
             raise ChorusError("FORBIDDEN", "Only the PR owner can merge this contribution.", 403)
         with self._locked(session_id) as session:
@@ -402,6 +450,8 @@ class ExperimentGit:
             reflog = _git(repo, "reflog", "show", "--format=%H%x00%gs", "refs/heads/main").stdout.splitlines()
             for index, row in enumerate(reflog):
                 if row == f"{source}\0{merge_action}: Fast-forward":
+                    if safe_publication and confirmation:
+                        merged["confirmedDestructivePaths"], merged["confirmationReason"] = confirmation
                     if app_checks:
                         previous = reflog[index + 1].split("\0", 1)[0] if index + 1 < len(reflog) else target
                         merged["applicationAreas"] = self._application_areas(repo, previous, source)
@@ -422,6 +472,14 @@ class ExperimentGit:
                 raise ChorusError("PR_CONFLICT", "The primary worktree contains uncommitted changes.", 409)
             if app_checks:
                 merged["applicationAreas"] = self._application_areas(repo, main, source)
+            if safe_publication:
+                paths = self._destructive_paths(repo, main, source)
+                if paths or confirmation:
+                    if not confirmation or sorted(confirmation[0]) != sorted(paths) or not paths:
+                        return {**pr, "status": "needs_confirmation", "paths": paths,
+                                "code": "PR_DESTRUCTIVE_CHANGE",
+                                "reason": "Restore accidental damage or abandon the PR. For reviewed intentional changes, confirm the exact paths."}
+                    merged["confirmedDestructivePaths"], merged["confirmationReason"] = paths, confirmation[1]
             if _git(repo, "merge", "--ff-only", source, actor=agent_id, reflog=merge_action, check=False).returncode:
                 raise ChorusError("PR_CONFLICT", "Git could not integrate this PR cleanly into main.", 409)
             return merged

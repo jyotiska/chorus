@@ -10,7 +10,7 @@ from chorus.harness.service import HarnessService
 
 @pytest.mark.parametrize(("preset", "check", "callback", "version"), [
     ("notion", acceptance.NOTION, "notion_smoke", acceptance.VERSION),
-    ("linear", acceptance.STARTUP, "startup_smoke", acceptance.VERSION),
+    ("linear", acceptance.LINEAR, "linear_smoke", acceptance.LINEAR_VERSION),
     ("typeform", acceptance.TYPEFORM, "typeform_smoke", acceptance.TYPEFORM_VERSION),
 ])
 async def test_new_app_acceptance_uses_frozen_revision(store, model, preset, check, callback, version):

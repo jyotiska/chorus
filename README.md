@@ -28,7 +28,7 @@ Compose builds the app from this checkout and keeps session data in a Docker vol
 
 The web home page offers four app briefs and **Other**. Choose **Other** to paste a custom problem statement, such as writing a sitcom pilot or planning a trip. Specify the format in the brief or let the team choose one during planning.
 
-Choose from ten agent roles, with six selected to start. Or choose **Generate** to use the selected **Agent model** to create three to five agents for the brief, each with a distinct avatar and a role-specific prompt. Generation selects the new team. Use **Edit team** to remove agents or add catalog roles. You can choose a different model for the final judge.
+Choose from ten agent roles, with six selected to start. Or choose **Generate** to use the selected **Agent model** to create three to five agents for the brief, each with a distinct avatar and a role-specific prompt. Generation selects the new team. Use **Edit team** to remove agents or add catalog roles. New runs default to DeepSeek V4.1 Flash 1017 through Jarvis Labs. The final judge follows the Agent model until you choose a separate Judge model.
 
 Each experiment has three stages:
 
@@ -100,7 +100,8 @@ If you use nvm to manage Node, run `nvm use` before the npm command. The reposit
 
 Open `.env` and configure the model you want to use:
 
-- `CHORUS_API_KEY` for GPT-6-Luna (default), GPT-6.1 Terra, and GPT-6.2 Sol.
+- `JARVISLABS_API_KEY` for DeepSeek V4.1 Flash 1017 (the default) and GLM 5.3 Flash.
+- `CHORUS_API_KEY` for GPT-6-Luna, GPT-6.1 Terra, and GPT-6.2 Sol.
 - `OPENROUTER_API_KEY` for models offered through OpenRouter.
 - `OLLAMA_HOST` for local models served by Ollama.
 

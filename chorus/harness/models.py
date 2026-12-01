@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from chorus.harness import ENGINE_VERSION, PROMPT_VERSION
 from chorus.harness.experiment_paths import BINARY_OUTPUT_SUFFIXES, experiment_output_path
+from chorus.llm.model_ids import DEEPSEEK_FLASH
 
 
 CUSTOM_PROBLEM_ID = "other"
@@ -48,10 +49,11 @@ class Problem(Model):
 class ModelInfo(Model):
     id: str
     label: str
-    provider: Literal["ollama", "openai", "openrouter"]
+    provider: Literal["ollama", "openai", "openrouter", "jarvislabs"]
     available: bool | None = None
     unavailableReason: str | None = None
     compatibilityNote: str | None = None
+    hiddenFromPicker: bool = Field(default=False, exclude_if=lambda hidden: not hidden)
 
 
 class HarnessCatalog(Model):
@@ -59,7 +61,7 @@ class HarnessCatalog(Model):
     agents: list[Persona]
     problems: list[Problem]
     models: list[ModelInfo]
-    defaultModel: str = "gpt-6-luna"
+    defaultModel: str = DEEPSEEK_FLASH
 
 
 CheckId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
@@ -110,7 +112,7 @@ class HarnessConfig(Model):
     problemId: str
     participantIds: list[str] = Field(min_length=1, max_length=50)
     adversaryIds: list[str] = Field(default_factory=list, max_length=50)
-    model: str = "gpt-6-luna"
+    model: str = DEEPSEEK_FLASH
     judgeModel: str | None = None
     maxTurnsPerAgent: int = Field(default=10, ge=1, le=100)
     judgeEnabled: bool = False
@@ -147,7 +149,7 @@ class PlanningStop(Model):
 
 
 class BuildStop(Model):
-    reason: Literal["repeated_reads", "no_progress", "reported_blocker", "revisit_limit"]
+    reason: Literal["repeated_reads", "no_progress", "reported_blocker", "revisit_limit", "publication_blocked"]
     calls: int
     recoveryCalls: int
     lastProgressAt: str
@@ -236,7 +238,7 @@ class TeamGeneration(Model):
 
 class ExperimentConfig(ExperimentBrief):
     participantIds: list[str] = Field(min_length=1, max_length=15)
-    model: str = "gpt-6-luna"
+    model: str = DEEPSEEK_FLASH
     judgeModel: str | None = None
     teamGenerationId: str | None = Field(default=None, max_length=36)
     publicChecks: CheckDigest | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -350,7 +352,8 @@ class ArtifactCheck(Model):
 
 
 class AcceptanceCheck(Model):
-    id: Literal["todoist_inbox_create", "notion_page_create", "app_services_start", "typeform_response_roundtrip", "workshop_earliest_finish"]
+    id: Literal["todoist_inbox_create", "notion_page_create", "app_services_start", "typeform_response_roundtrip",
+                "linear_issue_status", "workshop_earliest_finish"]
     revision: str
     status: Literal["passed", "failed", "unavailable"]
     detail: str = Field(min_length=1, max_length=500)
@@ -490,12 +493,18 @@ class DeepSWECatalog(Model):
     publicCheckProfile: PublicCheckPin | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class DeepSWEFailureDiagnostic(Model):
+    phase: Literal["startup", "collection", "execution", "compilation"]
+    category: str
+
+
 class DeepSWEResult(Model):
     reward: Literal[0, 1]
     tests: int | None = None
     passed: int | None = None
     failed: int | None = None
     compilationFailure: str | None = None
+    failureDiagnostic: DeepSWEFailureDiagnostic | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DeepSWERun(Model):
@@ -504,8 +513,9 @@ class DeepSWERun(Model):
     callLimit: int
     solvingSeconds: int
     callsReserved: int = 0
+    planCallsReserved: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     deadlineAt: str | None = None
-    stopReason: Literal["call_limit", "deadline"] | None = None
+    stopReason: Literal["call_limit", "deadline", "plan_stalled", "build_stalled"] | None = None
     patchDigest: str | None = None
     submittedTree: str | None = None
     verificationAttempts: int = 0

@@ -13,7 +13,7 @@ function ConditionEditor({ value, catalog, change }: {
   value: DeepSWECondition; catalog: DeepSWECatalog; change: (condition: DeepSWECondition) => void;
 }) {
   const profiles = catalog.agents.filter(agent => agent.role);
-  const models = catalog.models.map(model =>
+  const models = catalog.models.filter(model => !model.hiddenFromPicker).map(model =>
     <option key={model.id} value={model.id} disabled={model.available === false}>{model.label}</option>);
   function editSlot(index: number, patch: Partial<Slot>) {
     change({ ...value, slots: value.slots.map((slot, i) => i === index ? { ...slot, ...patch } : slot) });

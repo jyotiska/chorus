@@ -16,6 +16,7 @@ from chorus.harness.storage import Repository
 from chorus.harness.tools import ToolRuntime, definitions
 from chorus.harness.verification import verify
 from chorus.llm.providers import ProviderRouter
+from chorus.llm.model_ids import find_model
 from chorus.services.errors import ChorusError
 from chorus.services.generation import bounded
 from chorus.storage import now
@@ -65,7 +66,7 @@ class HarnessService:
         return self.repo.create(HarnessSnapshot(id=str(uuid4()), config=config, problem=problem, agents=[lookup[i] for i in config.participantIds], workers=[Worker(agentId=i) for i in config.participantIds], createdAt=now(), updatedAt=now()))
 
     def validate_model(self, model):
-        if model not in {m.id for m in self.catalog.models}:
+        if find_model(self.catalog.models, model) is None:
             raise ChorusError("MODEL_NOT_FOUND", "Choose a configured model.", 400)
         if hasattr(self.call, "validate_model"):
             self.call.validate_model(model)

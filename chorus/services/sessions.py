@@ -7,6 +7,7 @@ from chorus import ENGINE_VERSION
 from chorus.contracts import Catalog, Command, FinalJudgement, Journal, SessionConfig, Snapshot, Turn, Work
 from chorus.llm.transport import ModelCall, OPERATION_TIMEOUT
 from chorus.services.catalog import resolve_config
+from chorus.llm.model_ids import find_model
 from chorus.services.errors import ChorusError
 from chorus.services.generation import bounded, run_turn, run_review, review_message
 from chorus.services.prompts import count
@@ -53,7 +54,7 @@ class SessionService:
         return self.store.create(Snapshot(id=str(uuid4()), config=config, scenario=scenario, agents=agents, createdAt=now(), updatedAt=now()))
 
     def validate_model(self, model: str) -> None:
-        if model not in {item.id for item in self.catalog.models}:
+        if find_model(self.catalog.models, model) is None:
             raise ChorusError("MODEL_NOT_FOUND", "This session uses a retired model. Its saved work remains available; start a new session with a current model.", 409)
         validate = getattr(self.call, "validate_model", None)
         if validate is not None:

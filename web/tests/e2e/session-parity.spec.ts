@@ -134,7 +134,13 @@ for (const errorCode of ["CONTEXT_LIMIT", "VERSION_MISMATCH", "MODEL_NOT_FOUND"]
     await expect(page.getByRole("heading", { name: "Preserved document", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Export canvas", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "New simulation", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Run Simulation", exact: true })).toBeEnabled();
+    const run = page.getByRole("button", { name: "Run Simulation", exact: true });
+    if (errorCode === "MODEL_NOT_FOUND") {
+      await expect(page.getByRole("combobox", { name: "Model", exact: true })).toHaveText("Choose a model");
+      await expect(run).toBeDisabled();
+    } else {
+      await expect(run).toBeEnabled();
+    }
     expect(new URL(page.url()).searchParams.has("session")).toBe(false);
     await page.reload();
     await expect(page.getByRole("combobox", { name: "Choose a scenario" })).toBeVisible();

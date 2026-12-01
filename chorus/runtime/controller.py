@@ -26,6 +26,7 @@ _SMOKE_CHECKS = {
     "inbox-smoke": ("Inbox smoke test", 32),
     "notion-smoke": ("Notion page smoke test", 42),
     "typeform-smoke": ("Typeform response smoke test", 48),
+    "linear-smoke": ("Linear issue smoke test", 42),
     "startup-smoke": ("application startup smoke test", None),
 }
 

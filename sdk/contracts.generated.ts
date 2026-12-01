@@ -60,7 +60,7 @@ export type Promptversion = string;
 export type Phase = string;
 export type Attempt = number;
 export type Model1 = string;
-export type Route = "openai" | "openrouter" | "ollama" | "unknown";
+export type Route = "openai" | "openrouter" | "jarvislabs" | "ollama" | "unknown";
 export type Provider = string | null;
 export type Requestid = string | null;
 export type Input1 = number | null;
@@ -160,10 +160,11 @@ export type Agents1 = Agent[];
 export type Scenarios = Scenario[];
 export type Id4 = string;
 export type Label = string;
-export type Provider1 = "ollama" | "openai" | "openrouter";
+export type Provider1 = "ollama" | "openai" | "openrouter" | "jarvislabs";
 export type Installed = boolean | null;
 export type Available = boolean | null;
 export type Unavailablereason = string | null;
+export type Hiddenfrompicker = boolean;
 export type Models = ModelInfo[];
 export type Defaultmodel = string;
 export type Agentid2 = string;
@@ -193,10 +194,11 @@ export type Version1 = string;
 export type Problems = Problem1[];
 export type Id7 = string;
 export type Label1 = string;
-export type Provider2 = "ollama" | "openai" | "openrouter";
+export type Provider2 = "ollama" | "openai" | "openrouter" | "jarvislabs";
 export type Available1 = boolean | null;
 export type Unavailablereason1 = string | null;
 export type Compatibilitynote = string | null;
+export type Hiddenfrompicker1 = boolean;
 export type Models1 = ModelInfo1[];
 export type Defaultmodel1 = string;
 export type Problemid = string;
@@ -265,7 +267,7 @@ export type Reason2 = "repeated_reads" | "call_limit";
 export type Calls1 = number;
 export type Repeatedreadcalls = number;
 export type Lastprogressat = string;
-export type Reason3 = "repeated_reads" | "no_progress" | "reported_blocker" | "revisit_limit";
+export type Reason3 = "repeated_reads" | "no_progress" | "reported_blocker" | "revisit_limit" | "publication_blocked";
 export type Calls2 = number;
 export type Recoverycalls = number;
 export type Lastprogressat1 = string;
@@ -346,6 +348,7 @@ export type Id10 =
   | "notion_page_create"
   | "app_services_start"
   | "typeform_response_roundtrip"
+  | "linear_issue_status"
   | "workshop_earliest_finish";
 export type Revision2 = string;
 export type Status6 = "passed" | "failed" | "unavailable";
@@ -433,7 +436,7 @@ export type Calllimit1 = number;
 export type Solvingseconds1 = number;
 export type Callsreserved = number;
 export type Deadlineat = string | null;
-export type Stopreason = ("call_limit" | "deadline") | null;
+export type Stopreason = ("call_limit" | "deadline" | "plan_stalled" | "build_stalled") | null;
 export type Patchdigest = string | null;
 export type Submittedtree = string | null;
 export type Verificationattempts = number;
@@ -442,6 +445,8 @@ export type Tests = number | null;
 export type Passed = number | null;
 export type Failed = number | null;
 export type Compilationfailure = string | null;
+export type Phase2 = "startup" | "collection" | "execution" | "compilation";
+export type Category = string;
 export type Digest = string;
 export type Name4 = string;
 export type Image1 = string;
@@ -801,6 +806,7 @@ export interface ModelInfo {
   installed: Installed;
   available: Available;
   unavailableReason: Unavailablereason;
+  hiddenFromPicker?: Hiddenfrompicker;
 }
 export interface Journal {
   agentId: Agentid2;
@@ -871,6 +877,7 @@ export interface ModelInfo1 {
   available: Available1;
   unavailableReason: Unavailablereason1;
   compatibilityNote: Compatibilitynote;
+  hiddenFromPicker?: Hiddenfrompicker1;
 }
 export interface HarnessConfig {
   problemId: Problemid;
@@ -1107,6 +1114,7 @@ export interface DeepSWERun {
   callLimit: Calllimit1;
   solvingSeconds: Solvingseconds1;
   callsReserved: Callsreserved;
+  planCallsReserved?: Plancallsreserved;
   deadlineAt: Deadlineat;
   stopReason: Stopreason;
   patchDigest: Patchdigest;
@@ -1137,12 +1145,20 @@ export interface DeepSWETask {
   platform: Platform;
   pierVersion: Pierversion;
 }
+export interface Plancallsreserved {
+  [k: string]: number;
+}
 export interface DeepSWEResult {
   reward: Reward;
   tests: Tests;
   passed: Passed;
   failed: Failed;
   compilationFailure: Compilationfailure;
+  failureDiagnostic?: DeepSWEFailureDiagnostic | null;
+}
+export interface DeepSWEFailureDiagnostic {
+  phase: Phase2;
+  category: Category;
 }
 export interface PublicCheckPin {
   digest: Digest;

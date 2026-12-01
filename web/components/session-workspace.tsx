@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { ChorusClient, type Catalog, type Journal, type Snapshot } from "@/lib/api/chorus/client";
 import { UsageDetails } from "@/lib/api/chorus/usage-view";
+import { catalogModel } from "@/lib/session-data";
 import styles from "./session-workspace.module.css";
 
 type Agent = Snapshot["agents"][number];
@@ -129,12 +130,13 @@ export function SessionWorkspace({ snapshot, catalog, busy, error, errorCode, on
   const skippedTurns = snapshot.turns.filter((turn) => turn.kind === "skipped").length;
   const reviews = snapshot.turns.filter((turn) => turn.kind === "judge").length;
   const finalReviewDue = snapshot.config.judgeEnabled && (snapshot.endedEarly || completedTurns >= snapshot.config.maxTurns);
-  const retiredModel = !catalog.models.some((model) => model.id === snapshot.config.model);
+  const configuredModel = catalogModel(catalog, snapshot.config.model);
+  const retiredModel = !configuredModel;
   const blocked = retiredModel || errorCode === "CONTEXT_LIMIT" || errorCode === "VERSION_MISMATCH";
   const finished = snapshot.status === "completed" || snapshot.status === "stopped";
   const running = snapshot.status === "running" || snapshot.status === "reviewing";
   const activeAgent = snapshot.pending?.kind === "turn" ? snapshot.agents.find((agent) => agent.id === snapshot.pending?.speakerId) : null;
-  const modelLabel = catalog.models.find((model) => model.id === snapshot.config.model)?.label ?? snapshot.config.model;
+  const modelLabel = configuredModel?.label ?? snapshot.config.model;
 
   useEffect(() => {
     if (logRef.current && followLog.current) logRef.current.scrollTop = 0;

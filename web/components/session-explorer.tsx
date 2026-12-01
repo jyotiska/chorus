@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Select, SelectContent, SelectGroup, SelectLabel, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { sessionOptions, type SessionOption } from "@/lib/session-data";
+import { catalogModel, sessionOptions, type SessionOption } from "@/lib/session-data";
 import { ChorusClient, type Catalog } from "@/lib/api/chorus/client";
 import { useChorusSession } from "@/lib/use-chorus-session";
 import { AgentState, SessionWorkspace } from "@/components/session-workspace";
@@ -11,6 +11,17 @@ import styles from "@/components/session-workspace.module.css";
 
 type AgentWithId = SessionOption["agents"][number];
 const client = new ChorusClient();
+const providerLabels = {
+  ollama: "Local MLX",
+  openai: "OpenAI APIs",
+  jarvislabs: "Jarvis Labs",
+  openrouter: "OpenRouter",
+} as const;
+
+function defaultPickerModel(catalog: Catalog) {
+  return catalog.models.some((model) => model.id === catalog.defaultModel && !model.hiddenFromPicker)
+    ? catalog.defaultModel : "";
+}
 
 export function SessionExplorer() {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -31,7 +42,7 @@ export function SessionExplorer() {
   useEffect(() => {
     let active = true;
     void client.catalog().then((value) => {
-      if (active) { setCatalog(value); setModel(value.defaultModel); }
+      if (active) { setCatalog(value); setModel(defaultPickerModel(value)); }
     }).catch((error: unknown) => { if (active) setCatalogError(error instanceof Error ? error.message : "Cannot reach Chorus."); });
     return () => { active = false; };
   }, []);
@@ -46,7 +57,7 @@ export function SessionExplorer() {
       setTurnCount(String(snapshot.config.maxTurns));
       setJudgeEnabled(snapshot.config.judgeEnabled);
       setAdversaryIds(snapshot.config.adversaryIds);
-      setModel(catalog.models.some((item) => item.id === snapshot.config.model) ? snapshot.config.model : catalog.defaultModel);
+      setModel(catalogModel(catalog, snapshot.config.model)?.id ?? defaultPickerModel(catalog));
     }
     void discussion.back();
   }
@@ -65,6 +76,7 @@ export function SessionExplorer() {
     <SessionWorkspace key={snapshot.id} snapshot={snapshot} catalog={catalog} busy={connecting} error={discussion.error} errorCode={discussion.errorCode} onControl={discussion.control} />
   </main>;
 
+  const modelOptions = catalog.models.filter((item) => !item.hiddenFromPicker);
   return (
     <main className="min-h-screen bg-[#faf9f6] text-[#20201e]">
       {appHeader}
@@ -181,22 +193,26 @@ export function SessionExplorer() {
                       aria-labelledby="model-label"
                       className="h-11 w-full rounded-none border-[#c9c8c1] bg-white px-3 text-sm"
                     >
-                      <SelectValue>{selectedModel?.label ?? model}</SelectValue>
+                      <SelectValue>{selectedModel?.label ?? (model || "Choose a model")}</SelectValue>
                     </SelectTrigger>
                     <SelectContent className="rounded-none">
-                      {(["ollama", "openai", "openrouter"] as const).map((provider) => (
-                        <SelectGroup key={provider}>
-                          <SelectLabel>{provider === "openrouter" ? "OpenRouter" : provider === "openai" ? "OpenAI APIs" : "Local MLX"}</SelectLabel>
-                          {catalog.models.filter((item) => item.provider === provider).map((item) => (
-                            <SelectItem key={item.id} value={item.id} disabled={item.available === false} className="rounded-none">
-                              {item.label}{item.available === false ? " — unavailable" : ""}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      ))}
+                      {Object.entries(providerLabels).map(([provider, label]) => {
+                        const options = modelOptions.filter((item) => item.provider === provider);
+                        return options.length > 0 && (
+                          <SelectGroup key={provider}>
+                            <SelectLabel>{label}</SelectLabel>
+                            {options.map((item) => (
+                              <SelectItem key={item.id} value={item.id} disabled={item.available === false} className="rounded-none">
+                                {item.label}{item.available === false ? " — unavailable" : ""}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
-                  {catalog.models.filter((item) => item.unavailableReason).map((item) => <p key={item.id} className="mt-2 text-xs text-[#77766f]">{item.label}: {item.unavailableReason}</p>)}
+                  {catalog.models.filter((item) => (!item.hiddenFromPicker || item.id === model) && item.unavailableReason)
+                    .map((item) => <p key={item.id} className="mt-2 text-xs text-[#77766f]">{item.label}: {item.unavailableReason}</p>)}
                 </div>
                 <div className="flex min-h-11 items-center justify-between border border-[#c9c8c1] bg-white px-3 py-2.5">
                   <label htmlFor="judge-enabled" className="cursor-pointer text-sm font-medium">

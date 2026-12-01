@@ -67,6 +67,7 @@
             "notion_page_create",
             "app_services_start",
             "typeform_response_roundtrip",
+            "linear_issue_status",
             "workshop_earliest_finish"
           ],
           "title": "Id",
@@ -321,7 +322,8 @@
             "repeated_reads",
             "no_progress",
             "reported_blocker",
-            "revisit_limit"
+            "revisit_limit",
+            "publication_blocked"
           ],
           "title": "Reason",
           "type": "string"
@@ -381,6 +383,7 @@
           "enum": [
             "openai",
             "openrouter",
+            "jarvislabs",
             "ollama",
             "unknown"
           ],
@@ -1242,6 +1245,31 @@
       "title": "DeepSWECondition",
       "type": "object"
     },
+    "DeepSWEFailureDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "phase": {
+          "enum": [
+            "startup",
+            "collection",
+            "execution",
+            "compilation"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "category"
+      ],
+      "title": "DeepSWEFailureDiagnostic",
+      "type": "object"
+    },
     "DeepSWERequest": {
       "additionalProperties": false,
       "properties": {
@@ -1317,6 +1345,17 @@
           ],
           "default": null,
           "title": "Compilationfailure"
+        },
+        "failureDiagnostic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeepSWEFailureDiagnostic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1359,6 +1398,13 @@
           "title": "Callsreserved",
           "type": "integer"
         },
+        "planCallsReserved": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Plancallsreserved",
+          "type": "object"
+        },
         "deadlineAt": {
           "anyOf": [
             {
@@ -1376,7 +1422,9 @@
             {
               "enum": [
                 "call_limit",
-                "deadline"
+                "deadline",
+                "plan_stalled",
+                "build_stalled"
               ],
               "type": "string"
             },
@@ -1667,7 +1715,7 @@
           "type": "array"
         },
         "defaultModel": {
-          "default": "gpt-6-luna",
+          "default": "deepseek-v4.1-flash-1017",
           "title": "Defaultmodel",
           "type": "string"
         },
@@ -1728,7 +1776,7 @@
           "type": "array"
         },
         "model": {
-          "default": "gpt-6-luna",
+          "default": "deepseek-v4.1-flash-1017",
           "title": "Model",
           "type": "string"
         },
@@ -2524,7 +2572,7 @@
           "type": "array"
         },
         "defaultModel": {
-          "default": "gpt-6-luna",
+          "default": "deepseek-v4.1-flash-1017",
           "title": "Defaultmodel",
           "type": "string"
         }
@@ -2600,7 +2648,7 @@
           "type": "array"
         },
         "model": {
-          "default": "gpt-6-luna",
+          "default": "deepseek-v4.1-flash-1017",
           "title": "Model",
           "type": "string"
         },
@@ -4860,7 +4908,8 @@
           "enum": [
             "ollama",
             "openai",
-            "openrouter"
+            "openrouter",
+            "jarvislabs"
           ],
           "title": "Provider",
           "type": "string"
@@ -4900,6 +4949,11 @@
           ],
           "default": null,
           "title": "Unavailablereason"
+        },
+        "hiddenFromPicker": {
+          "default": false,
+          "title": "Hiddenfrompicker",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4928,7 +4982,8 @@
           "enum": [
             "ollama",
             "openai",
-            "openrouter"
+            "openrouter",
+            "jarvislabs"
           ],
           "title": "Provider",
           "type": "string"
@@ -4968,6 +5023,11 @@
           ],
           "default": null,
           "title": "Compatibilitynote"
+        },
+        "hiddenFromPicker": {
+          "default": false,
+          "title": "Hiddenfrompicker",
+          "type": "boolean"
         }
       },
       "required": [

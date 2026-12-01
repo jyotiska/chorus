@@ -118,7 +118,7 @@ def test_verifiers_accept_witness_and_reject_wrong_and_malformed(problem):
 def test_catalog_fields_default_and_flat_board_validation():
     catalog = load_catalog()
     assert len(catalog.agents) == len({a.id for a in catalog.agents}) == 50
-    assert len(catalog.problems) == 5 and catalog.defaultModel == "gpt-6-luna"
+    assert len(catalog.problems) == 5 and catalog.defaultModel == "deepseek-v4.1-flash-1017"
     assert "energy" not in catalog.model_dump_json() or "Energy systems" in catalog.model_dump_json()
     for agent in catalog.agents:
         assert all((agent.personality, agent.introduction, agent.strengths, agent.weaknesses, agent.avatarBrief))
@@ -208,9 +208,10 @@ def test_weighted_aggregate_missing_zero_and_cost():
 def test_new_api_catalog_and_archived_sessions_remain_readable(tmp_path, model):
     with TestClient(create_app(str(tmp_path / "api.sqlite3"), model, pacing=0)) as client:
         catalog = client.get("/api/v2/catalog").json()
-        assert len(catalog["agents"]) == 50 and catalog["defaultModel"] == "gpt-6-luna"
-        created = client.post("/api/v2/sessions", json=config().model_dump())
+        assert len(catalog["agents"]) == 50 and catalog["defaultModel"] == "deepseek-v4.1-flash-1017"
+        created = client.post("/api/v2/sessions", json=config().model_dump(exclude={"model"}))
         assert created.status_code == 201
+        assert created.json()["config"]["model"] == catalog["defaultModel"]
         sid = created.json()["id"]
         assert client.get(f"/api/v2/sessions/{sid}/export").json()["session"]["config"]["maxTurnsPerAgent"] == 1
         assert client.post("/api/v2/sessions", json={**config().model_dump(), "maxTurns": 20}).status_code == 400
@@ -300,7 +301,7 @@ def test_legacy_engine_cannot_create_new_runs_in_production(tmp_path):
         assert response.status_code == 409 and response.json()["code"] == "VERSION_MISMATCH"
 
 
-def test_cli_defaults_to_luna_relevant_roster_and_per_agent_cap(monkeypatch):
+def test_cli_uses_catalog_default_relevant_roster_and_per_agent_cap(monkeypatch):
     import chorus.cli.main as cli
     from typer.testing import CliRunner
     captured = []
@@ -320,9 +321,11 @@ def test_cli_defaults_to_luna_relevant_roster_and_per_agent_cap(monkeypatch):
     monkeypatch.setattr(cli, "harness_request", request)
     result = CliRunner().invoke(cli.app, ["run", "production-mix", "--turns-per-agent", "2"])
     assert result.exit_code == 0, result.output
-    assert captured[0]["model"] == "gpt-6-luna" and captured[0]["maxTurnsPerAgent"] == 2
+    assert captured[0]["model"] == "deepseek-v4.1-flash-1017" and captured[0]["maxTurnsPerAgent"] == 2
     assert captured[0]["participantIds"] == next(p for p in load_catalog().problems if p.id == "production-mix").participantIds
     assert captured[0]["judgeEnabled"] is True
+    override = CliRunner().invoke(cli.app, ["run", "production-mix", "--model", "gpt-6-luna"])
+    assert override.exit_code == 0 and captured[1]["model"] == "gpt-6-luna"
     rejected = CliRunner().invoke(cli.app, ["run", "production-mix", "--turns", "10"])
     plain_output = re.sub(r"\x1b\[[0-9;]*m", "", rejected.output)
     assert rejected.exit_code != 0 and "--turns-per-agent" in plain_output
@@ -386,7 +389,7 @@ def test_all_fifty_artwork_identities_and_animation_frames_are_packaged():
 async def test_unreported_explicit_cache_writes_do_not_invent_a_cost(store, monkeypatch):
     monkeypatch.setenv("CHORUS_OPENAI_CACHE_MODE", "explicit")
     svc = HarnessService(store, ScriptedModel())
-    state = svc.create(config(judgeEnabled=False))
+    state = svc.create(config(model="gpt-6-luna", judgeEnabled=False))
     svc.repo.change(state.id, lambda s: setattr(s, "status", "running"))
     await svc.meter.invoke(state.id, "alex", 0, [{"role": "system", "content": "Return a short summary."}], phase="summary")
     row = svc.repo.all(state.id, "call")[0]

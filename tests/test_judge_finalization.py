@@ -131,8 +131,8 @@ async def test_application_judge_keeps_planning_evidence_after_long_inspection_a
         def failed_build(state):
             state.status = "running"
             state.experiment.phase = "build"
-            state.engineVersion = state.engineVersion.removesuffix(acceptance.VERSION).removesuffix(app_coordination.VERSION)
-            state.promptVersion = state.promptVersion.removesuffix(acceptance.VERSION).removesuffix(app_coordination.VERSION)
+            state.engineVersion = acceptance.without_version(state.engineVersion).removesuffix(app_coordination.VERSION)
+            state.promptVersion = acceptance.without_version(state.promptVersion).removesuffix(app_coordination.VERSION)
             for worker in state.workers:
                 worker.state = "failed"
 

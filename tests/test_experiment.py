@@ -18,7 +18,7 @@ from chorus.harness.models import CUSTOM_STATEMENT_MAX_BYTES, ExperimentConfig, 
 from chorus.harness.experiment import APP_PLAN_VERSION, BUILD_CONTEXT_VERSION, EXPERIMENT_OUTPUT_LIMIT, event
 from chorus.harness.experiment_tools import definitions
 from chorus.harness.service import HarnessService
-from chorus.llm.openrouter import OpenRouterTransport, REASONING_ALLOWANCE
+from chorus.llm.jarvislabs import JarvisLabsTransport
 from chorus.llm.transport import CONTEXT_TOKENS, input_estimate, tool_input_format
 from chorus.services.errors import ChorusError
 
@@ -61,7 +61,7 @@ def test_custom_brief_request_and_archive_round_trip(tmp_path, starter, model):
     brief = "\n  Plan a low-walking trip to Bangkok.\r\n\r\n Include rest breaks and local transit.  \n"
     with TestClient(create_app(database, model, pacing=0)) as client:
         catalog = client.get("/api/v2/experiments/catalog").json()
-        assert catalog["defaultModel"] == "gpt-6-luna"
+        assert catalog["defaultModel"] == "deepseek-v4.1-flash-1017"
         assert [problem["id"] for problem in catalog["problems"]] == ["todoist", "linear", "notion", "typeform", "other"]
         assert catalog["customStatementMaxBytes"] == CUSTOM_STATEMENT_MAX_BYTES
         benchmarks = client.get("/api/v2/catalog").json()
@@ -360,7 +360,8 @@ async def test_app_build_checkpoint_checks_latest_main_after_interim_limit(store
         evidence = await call(backend, "app_checks_read")
         assert evidence["current"] and evidence["check"]["checkpoint"]
         assert evidence["check"]["startup"]["status"] == "passed"
-        assert evidence["check"]["workflow"] is None
+        assert evidence["check"]["workflow"]["id"] == acceptance.LINEAR
+        assert evidence["check"]["workflow"]["revision"] == main
         engine.freeze(sid, generation)
         await engine.check_acceptance(sid, generation)
         frozen = svc.repo.get(sid).experiment.frozen
@@ -655,7 +656,7 @@ async def test_all_planners_finish_before_build_and_retry_uses_frozen_snapshot(s
         assert final.experiment.judgeAttempts == 2
         calls = svc.repo.all(sid, "call")
         assert {call.data["phase"] for call in calls} == {"plan", "build", "judge"}
-        assert {call.data["model"] for call in calls} == {"gpt-6-luna"}
+        assert {call.data["model"] for call in calls} == {"deepseek-v4.1-flash-1017"}
         assert [entry.data["status"] for entry in svc.repo.all(sid, "assessment")] == ["started", "failed", "started", "completed"]
     finally:
         await svc.close()
@@ -701,10 +702,11 @@ async def test_luna_build_replays_complete_exchanges_beyond_old_history_limit(st
         await svc.close()
 
 
-@pytest.mark.parametrize("route,legacy", [("openrouter", False), ("ollama", False), ("openrouter", True)])
+@pytest.mark.parametrize("route,legacy", [("jarvislabs", False), ("openrouter", False), ("ollama", False),
+                                           ("jarvislabs", True)])
 async def test_preset_build_fits_complete_history_to_admission_budget(store, starter, route, legacy):
     received = []
-    model = "minimax/minimax-m3.1-flash"
+    model = "deepseek-v4.1-flash-1017"
 
     async def provider(model, messages, **options):
         received.append(messages)
@@ -764,11 +766,11 @@ async def test_preset_build_fits_complete_history_to_admission_budget(store, sta
         await svc.close()
 
 
-async def test_preset_build_fits_openrouter_transport_at_the_meter_boundary(store, starter, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+async def test_preset_build_fits_jarvis_transport_at_the_meter_boundary(store, starter, monkeypatch):
+    monkeypatch.setenv("JARVISLABS_API_KEY", "test-jarvis-key")
     shipped = []
     finished = tool("agent_finish", reason="Build checked.", remaining=[])
-    model = "minimax/minimax-m3.1-flash"
+    model = "deepseek-v4.1-flash-1017"
 
     async def handler(request):
         shipped.extend(json.loads(request.content)["messages"])
@@ -776,8 +778,8 @@ async def test_preset_build_fits_openrouter_transport_at_the_meter_boundary(stor
             "finish_reason": "tool_calls", "message": {"role": "assistant", "content": None, "tool_calls": [finished]},
         }]})
 
-    provider = OpenRouterTransport(transport=httpx.MockTransport(handler))
-    provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=model, provider="openrouter")])
+    provider = JarvisLabsTransport(transport=httpx.MockTransport(handler))
+    provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=model, provider="jarvislabs")])
     svc = HarnessService(store, provider)
     try:
         actor = "frontend-engineer"
@@ -802,12 +804,12 @@ async def test_preset_build_fits_openrouter_transport_at_the_meter_boundary(stor
             {"role": "tool", "tool_call_id": action["id"], "content": "Newest SPEC."},
         ]
         old_schema = {"tools": tools}
-        remaining = CONTEXT_TOKENS - EXPERIMENT_OUTPUT_LIMIT - REASONING_ALLOWANCE - input_estimate(fixed + [older] + newest, old_schema)
+        remaining = CONTEXT_TOKENS - EXPERIMENT_OUTPUT_LIMIT - input_estimate(fixed + [older] + newest, old_schema)
         assert remaining > 0
         older["content"] = "x" * remaining
         full = fixed + [older] + newest
-        assert input_estimate(full, old_schema) + EXPERIMENT_OUTPUT_LIMIT + REASONING_ALLOWANCE == CONTEXT_TOKENS
-        assert input_estimate(full, tool_input_format(tools)) + EXPERIMENT_OUTPUT_LIMIT + REASONING_ALLOWANCE > CONTEXT_TOKENS
+        assert input_estimate(full, old_schema) + EXPERIMENT_OUTPUT_LIMIT == CONTEXT_TOKENS
+        assert input_estimate(full, tool_input_format(tools)) + EXPERIMENT_OUTPUT_LIMIT > CONTEXT_TOKENS
         for message in [older, *newest]:
             runtime.conversation(sid, actor, state.generation, "build", message)
 
@@ -1232,6 +1234,19 @@ def test_build_guard_bounds_nonproductive_calls_without_repeated_reads(monkeypat
     assert (stop.reason, stop.calls, stop.recoveryCalls) == ("no_progress", 5, 2)
 
 
+def test_build_guard_bounds_identical_finish_rejections_with_a_recovery_window():
+    progress = ("assigned", "base")
+    guard = BuildGuard(progress, "2026-11-30T10:00:00+00:00", publication_recovery=True)
+    result = [("agent_finish", "{}", {"error": "Publish first.", "code": "PRS_NOT_INTEGRATED", "pendingCount": 1})]
+    for _ in range(3):
+        assert guard.observe(progress, result) is None
+    assert guard.trigger == "publication_blocked"
+    for _ in range(2):
+        assert guard.observe(progress, result) is None
+    stop = guard.observe(progress, result)
+    assert (stop.reason, stop.calls, stop.recoveryCalls) == ("publication_blocked", 6, 3)
+
+
 async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_changes(store, starter, monkeypatch):
     monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 3)
     monkeypatch.setattr("chorus.harness.build_guard.NO_PROGRESS_LIMIT", 8)
@@ -1266,6 +1281,7 @@ async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_
             if progressing.get(actor) == "write":
                 assert "Build recovery:" not in checkpoint
                 request = next(row for row in prior_tools(messages) if row.get("status") == "open")
+                assert f"Merge current PR {request['id']} with pr_merge" in checkpoint
                 progressing[actor] = "merge"
                 return result(tool("pr_merge", id=request["id"]))
             if progressing.get(actor) == "merge":
@@ -1295,6 +1311,7 @@ async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_
                           tool("agent_finish", reason="Try to finish early.", remaining=[]))
         if recovering:
             assert published[actor] in checkpoint and "backend/notes.md" in checkpoint
+            assert "Commit a coherent usable increment with git_commit." in checkpoint
             return result(tool("agent_status", task="Integrate API draft", status="blocked", reason="Need review for the API."))
         return result(tool("spec_read"))
 

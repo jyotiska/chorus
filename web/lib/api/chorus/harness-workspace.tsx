@@ -1206,7 +1206,7 @@ function experimentWorkerStatus(snapshot: HarnessSnapshot, worker: HarnessSnapsh
   if (snapshot.status === "killed" || snapshot.status === "stopped") return { label: "Stopped", tone: "idle" };
   if (snapshot.status === "stopping") return { label: "Stopping", tone: "waiting" };
   if (phase === "plan" && worker.planningStop) return { label: "Planning blocked", tone: "blocked" };
-  if (phase === "build" && worker.buildStop) return { label: "Build blocked", tone: "blocked" };
+  if (worker.buildStop) return { label: "Build blocked", tone: "blocked" };
   if (snapshot.status === "paused" || worker.state === "paused") return { label: "Paused", tone: "waiting" };
   if (snapshot.status === "ready") return { label: "Ready", tone: "idle" };
   if (phase === "build" && worker.reportedStatus === "blocked") return { label: "Blocked", tone: "blocked" };
@@ -1627,6 +1627,7 @@ const acceptanceLabels = {
   notion_page_create: "Page creation and persistence",
   app_services_start: "Application startup",
   typeform_response_roundtrip: "Form submission and response review",
+  linear_issue_status: "Issue assignment and Kanban status",
   workshop_earliest_finish: "Workshop earliest finish",
 } as const;
 
@@ -1778,7 +1779,11 @@ function DeepSWEResults({ snapshot }: { snapshot: HarnessSnapshot }) {
         tone={result?.reward === 1 ? "positive" : result?.reward === 0 ? "negative" : snapshot.status === "verify_failed" ? "attention" : undefined} />
       {snapshot.status === "verify_failed" && <RecordError message={snapshot.error} />}
       {snapshot.status === "reviewing" && <p className={styles.resultsNote} role="status">Pier is grading the frozen patch.</p>}
-      {run.stopReason && <p className={styles.resultsNote}>Solving ended at the {run.stopReason === "call_limit" ? "model-call limit" : "deadline"}.</p>}
+      {run.stopReason && <p className={styles.resultsNote}>{
+        run.stopReason === "build_stalled" ? "Solving ended after Build recovery stalled."
+          : run.stopReason === "plan_stalled" ? "Solving ended after Plan recovery stalled."
+          : `Solving ended at the ${run.stopReason === "call_limit" ? "model-call limit" : "deadline"}.`
+      }</p>}
       {run.condition && <details><summary>{run.condition.name} · Run settings</summary>
         <p>{run.callLimit} shared calls · {run.solvingSeconds} seconds</p>
         <ul>{run.condition.slots.map((slot, index) => <li key={index}>
@@ -1789,6 +1794,7 @@ function DeepSWEResults({ snapshot }: { snapshot: HarnessSnapshot }) {
       {result && <section className={styles.resultsSummary} aria-label="Verifier tests">
         <h3>Verifier tests</h3>
         <p>{tests?.length ? tests.map(([label, count]) => `${count} ${label}`).join(" · ") : "Test totals unavailable."}</p>
+        {result.failureDiagnostic && <p>Verifier {result.failureDiagnostic.phase} · {result.failureDiagnostic.category}</p>}
         {result.compilationFailure && <details open><summary>Suite compilation failure</summary>
           <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{result.compilationFailure}</pre>
         </details>}
@@ -2039,7 +2045,7 @@ export function HarnessApp({ mode = "chorus", presentation }: { mode?: "chorus" 
   const [problemId, setProblemId] = useState("");
   const [roster, setRoster] = useState<string[]>([]);
   const [adversaries, setAdversaries] = useState<string[]>([]);
-  const [model, setModel] = useState("gpt-6-luna");
+  const [model, setModel] = useState("");
   const [judgeModel, setJudgeModel] = useState<string | null>(null);
   const [cap, setCap] = useState(10);
   const [judge, setJudge] = useState(false);
@@ -2079,7 +2085,8 @@ export function HarnessApp({ mode = "chorus", presentation }: { mode?: "chorus" 
   const problem = catalog?.problems.find((p) => p.id === problemId);
   const selectedModel = catalog?.models.find((m) => m.id === model);
   const selectedJudgeModel = catalog?.models.find((m) => m.id === (judgeModel ?? model));
-  const modelOptions = (catalog?.models ?? []).map((m) => ({ value: m.id, label: m.available === false ? `${m.label} · unavailable` : m.label }));
+  const modelOptions = (catalog?.models ?? []).filter((m) => !m.hiddenFromPicker)
+    .map((m) => ({ value: m.id, label: m.available === false ? `${m.label} · unavailable` : m.label }));
   const inspected = catalog?.agents.find((a) => a.id === profile);
   const agentCategories = catalog ? ["All", ...Array.from(new Set(catalog.agents.map((agent) => agent.domain).filter(Boolean))).sort()] : [];
   return <PortraitContext.Provider value={presentation?.portrait}><main className={`${styles.app} ${presentation?.className || ""}`}><header className={styles.header}><Link href="/" className={styles.brand}>{presentation?.brand || (mode === "nanoville" ? "nanoville" : "The Chorus Project")}</Link></header>

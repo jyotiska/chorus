@@ -19,7 +19,8 @@ from tests.conftest import CONFIG, FakeModel
 from tests.test_judge_compatibility import PlainModel
 from tests.test_platform import command, settle
 
-MODELS = ["deepseek/deepseek-v4.1-flash-1017", "minimax/minimax-m3.1-flash", "z-ai/glm-5.3-flash"]
+MINIMAX_MODEL = "minimax/minimax-m3.1-flash"
+MODELS = ["deepseek/deepseek-v4.1-flash-1017", MINIMAX_MODEL, "z-ai/glm-5.3-flash"]
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -136,8 +137,8 @@ async def test_timeout_connection_failure_and_cancellation():
     assert cancelled.is_set()
 
 
-@pytest.mark.parametrize("model", MODELS)
-async def test_all_generation_phases_use_selected_openrouter_model_and_isolate_journals(store, model):
+async def test_all_generation_phases_use_selected_openrouter_model_and_isolate_journals(store):
+    model = MINIMAX_MODEL
     fake, phases, requested = FakeModel(), [], []
     async def handler(request):
         body = json.loads(request.content)
@@ -171,17 +172,16 @@ def test_openrouter_availability_and_missing_key_do_not_depend_on_other_provider
     router = ProviderRouter(load_catalog(), ollama=OfflineLocal())
     with TestClient(create_app(str(tmp_path / "api.sqlite3"), router)) as client:
         models = client.get("/api/v1/models").json()
-        availability = {"ollama": False, "openai": False, "openrouter": True}
+        availability = {"ollama": False, "openai": False, "openrouter": True, "jarvislabs": False}
         assert all(item["available"] is availability[item["provider"]] for item in models)
         assert "test-router-secret" not in json.dumps(models)
         monkeypatch.delenv("OPENROUTER_API_KEY")
         monkeypatch.setenv("CHORUS_API_KEY", "test-openai-secret")
         models = client.get("/api/v1/models").json()
-        availability = {"ollama": False, "openai": True, "openrouter": False}
+        availability = {"ollama": False, "openai": True, "openrouter": False, "jarvislabs": False}
         assert all(item["available"] is availability[item["provider"]] for item in models)
-        for model in MODELS:
-            rejected = client.post("/api/v1/sessions", json={**CONFIG, "model": model})
-            assert rejected.json()["code"] == "MODEL_UNAVAILABLE" and "OPENROUTER_API_KEY" in rejected.json()["error"]
+        rejected = client.post("/api/v1/sessions", json={**CONFIG, "model": MINIMAX_MODEL})
+        assert rejected.json()["code"] == "MODEL_UNAVAILABLE" and "OPENROUTER_API_KEY" in rejected.json()["error"]
 
 
 async def test_malformed_canvas_retries_preserve_previous_document(snapshot):

@@ -64,6 +64,9 @@ class RuntimeService:
     async def typeform_smoke(self, sid, revision):
         return await self._smoke(sid, revision, "typeform-smoke")
 
+    async def linear_smoke(self, sid, revision):
+        return await self._smoke(sid, revision, "linear-smoke")
+
     async def _smoke(self, sid, revision, action):
         if self.controller is None:
             raise ChorusError("WORKSPACE_UNAVAILABLE", "Docker Compose is required for isolated runtime smoke tests.", 503)

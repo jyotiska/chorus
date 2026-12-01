@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { showLocalFixtures } from "./catalog-fixtures";
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,7 +20,21 @@ const checkProfile = {
     timeoutSeconds: 45, maxRuns: 12, commands: [{ id: "unit", argv: ["npm", "test"] }] },
 };
 
+test("agent and judge pickers hide the two Qwen models", async ({ page }) => {
+  await page.goto("/?experiment=1");
+  for (const name of ["Agent model", "Judge model"]) {
+    const picker = page.getByRole("combobox", { name, exact: true });
+    await expect(picker).toContainText("DeepSeek V4.1 Flash 1017");
+    await picker.press("Enter");
+    const options = page.getByRole("listbox").getByRole("option");
+    await expect(options).toHaveCount(6);
+    await expect(options.filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("repository experiment defaults and explicit selections survive changes to the brief", async ({ page }) => {
+  await showLocalFixtures(page);
   await page.goto("/?experiment=1");
   await expect(page.getByText("6 agents", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Starter scaffolding" })).toHaveCount(0);
@@ -95,6 +110,7 @@ test("repository experiment defaults and explicit selections survive changes to 
 });
 
 test("Generate replaces the roster using the selected Agent model and starts with the saved profiles", async ({ page, request }) => {
+  await showLocalFixtures(page);
   await page.goto("/?experiment=1");
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
@@ -148,8 +164,10 @@ test("Generate replaces the roster using the selected Agent model and starts wit
 });
 
 test("Other generates from the current brief and preserves the roster on failure and stale replies", async ({ page }) => {
+  await showLocalFixtures(page);
   await page.goto("/?experiment=1");
-  await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
+  const model = page.getByRole("combobox", { name: "Agent model", exact: true });
+  await model.click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await page.getByRole("button", { name: /Choose brief:/ }).click();
   await page.getByRole("dialog", { name: "Choose a brief" }).getByRole("button", { name: /^Other/ }).click();
@@ -176,8 +194,15 @@ test("Other generates from the current brief and preserves the roster on failure
       delivered();
     }
   }, { times: 1 });
+  const initial = page.waitForRequest((request) => request.url().endsWith("/experiments/teams"));
   await generate.click();
+  expect((await initial).postDataJSON()).toEqual({
+    problemId: "other", customStatement: await brief.inputValue(), model: "qwen3.5:4b-mlx",
+  });
   await expect(page.getByRole("button", { name: "Generating…" })).toBeDisabled();
+  await model.click();
+  await page.getByRole("option", { name: "Qwen 3.5 0.8B MLX", exact: true }).click();
+  await expect(generate).toBeEnabled();
   await brief.fill("Plan a low-walking visit to a museum with a workshop.");
   release();
   await finished;
@@ -187,13 +212,16 @@ test("Other generates from the current brief and preserves the roster on failure
   await generate.click();
   const response = await generated;
   expect(response.status()).toBe(201);
-  expect(response.request().postDataJSON()).toMatchObject({ problemId: "other", customStatement: await brief.inputValue() });
+  expect(response.request().postDataJSON()).toEqual({
+    problemId: "other", customStatement: await brief.inputValue(), model: "qwen3.5:0.8b-mlx",
+  });
   await expect(selected.getByRole("button", { name: "View Rina profile" })).toBeVisible();
   await brief.fill("Plan a different trip.");
   await expect(page.getByRole("button", { name: "Start experiment" })).toBeDisabled();
 });
 
 test("Other runs a pasted custom brief and restores its reviewed HTML and Markdown deliverables", async ({ page, request }) => {
+  await showLocalFixtures(page);
   const brief = "Write a workplace sitcom pilot called Printer Jam.\n\nMake the pilot a single HTML file and include character notes.";
   await page.goto("/?experiment=1");
   async function chooseBrief(name: string | RegExp) {
@@ -267,6 +295,7 @@ test("Other runs a pasted custom brief and restores its reviewed HTML and Markdo
 });
 
 test("the full experiment setup fits on a laptop with all ten agents and an unavailable judge", async ({ page }) => {
+  await showLocalFixtures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/?experiment=1");
@@ -281,8 +310,10 @@ test("the full experiment setup fits on a laptop with all ten agents and an unav
   await expect(title).toBeInViewport();
   await expect(start).toBeInViewport({ ratio: 1 });
   await expect(start).toBeDisabled();
-  await expect(model).toHaveAccessibleDescription(/Set CHORUS_API_KEY/);
-  await expect(judge).toHaveAccessibleDescription(/Set CHORUS_API_KEY/);
+  await expect(model).toContainText("DeepSeek V4.1 Flash 1017");
+  await expect(judge).toContainText("DeepSeek V4.1 Flash 1017");
+  await expect(model).toHaveAccessibleDescription(/Set JARVISLABS_API_KEY/);
+  await expect(judge).toHaveAccessibleDescription(/Set JARVISLABS_API_KEY/);
 
   await brief.getByRole("button").click();
   await page.getByRole("button", { name: /Build a form-building app like Typeform/ }).click();
@@ -843,6 +874,7 @@ test("the compact live workspace preserves agent details, phase progress, and Bo
 
 
 test("shows actionable starter errors through the validated client", async ({ page }) => {
+  await showLocalFixtures(page);
   await page.route("**/api/chorus/v2/experiments", (route) => route.fulfill({
     status: 503,
     json: {
@@ -931,6 +963,10 @@ test("DeepSWE preserves per-source drafts and previews a matched study while off
   await page.getByRole("option", { name: "DeepSWE", exact: true }).click();
   await expect(page.getByText("ts-pattern-match-each", { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Default team" }).getByRole("listitem")).toHaveCount(6);
+  const defaultTeam = page.getByRole("region", { name: "Default team" });
+  await expect(defaultTeam.getByRole("combobox", { name: "Team model", exact: true }).locator("option")).toHaveCount(6);
+  await expect(defaultTeam.getByRole("combobox", { name: "Worker model", exact: true }).first().locator("option")).toHaveCount(7);
+  await expect(defaultTeam.locator("option").filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Start DeepSWE run" })).toBeDisabled();
   await expect(page.getByText(/Set CHORUS_DEEPSWE_PROFILE/)).toBeVisible();
   await page.getByRole("button", { name: "Use solo vs. team preset" }).click();

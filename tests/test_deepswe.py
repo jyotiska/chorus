@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
 import shlex
 import subprocess
@@ -15,9 +16,10 @@ import pytest
 
 from chorus.api import create_app
 from chorus.harness import deepswe
+from chorus.harness.build_guard import BuildGuard
 from chorus.harness.experiment_catalog import DEFAULT_PARTICIPANT_IDS
 from chorus.harness.experiment_git import _git
-from chorus.harness.models import DeepSWEResult, DeepSWETask
+from chorus.harness.models import DeepSWECondition, DeepSWEFailureDiagnostic, DeepSWEResult, DeepSWETask
 from chorus.harness.service import HarnessService
 from chorus.services.errors import ChorusError
 from tests.test_experiment import command, prior_tools, result, tool, wait_until
@@ -191,6 +193,84 @@ async def test_deadline_fences_provider_output_and_grades_the_empty_patch(store,
         await svc.close()
 
 
+def test_deepswe_build_guard_distinguishes_new_file_evidence_from_repeat_reads(monkeypatch):
+    monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 2)
+    monkeypatch.setattr("chorus.harness.build_guard.NO_PROGRESS_LIMIT", 3)
+    checkpoint = (5, "base")
+    guard = BuildGuard(checkpoint, "2026-11-30T10:00:00+00:00", repository_task=True)
+
+    def see_source(content):
+        return guard.observe(checkpoint, [("workspace_read", '{"path":"src.ts"}', {"content": content})])
+
+    for version in range(5):
+        see_source(str(version))
+        see_source(str(version))
+        assert guard.trigger is None
+    see_source("4")
+    assert guard.trigger == "repeated_reads"
+    see_source("5")
+    assert guard.trigger == "repeated_reads" and guard.recovery_calls == 1
+
+
+@pytest.mark.parametrize(("worker_count", "recovers"), [(1, False), (1, True), (3, True)])
+async def test_deepswe_build_recovery_freezes_and_grades_without_pausing(store, profile, monkeypatch, worker_count, recovers):
+    monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 2)
+    monkeypatch.setattr("chorus.harness.build_guard.NO_PROGRESS_LIMIT", 4)
+    monkeypatch.setattr("chorus.harness.build_guard.RECOVERY_CALL_LIMIT", 2)
+    content = "export const answer = 42;\n"
+    writes = set()
+    grades = []
+
+    async def provider(model, messages, **options):
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        actor = re.search(r"Your identifier is ([\w-]+)\.", messages[0]["content"])[1]
+        handoff = next(message["content"] for message in messages if message["content"].startswith("Build handoff"))
+        assert "already created your branch" in handoff
+        if actor in writes:
+            opened = next(record for record in prior_tools(messages) if record.get("status") == "open")
+            return result(tool("pr_merge", id=opened["id"]), tool("agent_finish", reason="Published.", remaining=[]))
+        if "Build recovery:" in handoff:
+            assert "export const answer = 0;" in handoff
+            if actor == "worker-1" and recovers:
+                assert not prior_tools(messages)
+                writes.add(actor)
+                return result(tool("workspace_write", path="src.ts", content=content),
+                              tool("git_commit", message="Implement task"), tool("pr_open", description="Publish fix", tasks=[]))
+        return result(tool("workspace_read", path="src.ts"))
+
+    async def grade(self, patch, tree):
+        grades.append((patch, tree))
+        return DeepSWEResult(reward=int(content.encode() in patch))
+
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    condition = {**study_manifest(profile)["conditions"][0], "slots": [{"guidance": "neutral"}] * worker_count,
+                 "callLimit": 100}
+    svc = HarnessService(store, provider)
+    try:
+        state = svc.experiments.create_deepswe(profile, DeepSWECondition.model_validate(condition))
+        command(svc, state.id, "start")
+        completed = await wait_until(svc, state.id, lambda current: current.status == "completed")
+        benchmark = completed.experiment.deepswe
+        assert benchmark.result.reward == int(recovers)
+        assert len(grades) == 1 and grades[0][1] == benchmark.submittedTree
+        assert benchmark.callsReserved < benchmark.callLimit
+        assert benchmark.stopReason == (None if recovers and worker_count == 1 else "build_stalled")
+        assert sum(worker.buildStop is not None for worker in completed.workers) == worker_count - int(recovers)
+        for worker in completed.workers:
+            activity = svc.repo.all(state.id, "activity", worker.agentId)
+            statuses = [row.data.get("status") for row in activity]
+            assert "build_recovery_started" in statuses
+            if worker.buildStop:
+                assert worker.buildStop.recoveryCalls == 2
+                assert activity[-1].data["status"] == "build_stopped"
+                assert activity[-1].sequence <= completed.experiment.frozen.evidenceThrough
+            else:
+                assert worker.state == "finished"
+    finally:
+        await svc.close()
+
+
 def test_missing_verifier_leaves_other_launchers_available(tmp_path, model):
     with TestClient(create_app(str(tmp_path / "chorus.sqlite3"), model, pacing=0)) as client:
         catalog = client.get("/api/v2/deepswe/catalog").json()
@@ -257,7 +337,10 @@ verifier.mkdir(parents=True)
 ''')
     profile.pier.chmod(0o700)
     result = await replace(profile, manifest=manifest).grade(b"", profile.task.baseTree)
-    assert result == DeepSWEResult(reward=0, tests=2, passed=1, failed=1)
+    assert result == DeepSWEResult(
+        reward=0, tests=2, passed=1, failed=1,
+        failureDiagnostic=DeepSWEFailureDiagnostic(phase="execution", category="Test failures"),
+    )
 
 
 @pytest.mark.parametrize(("reward", "reported", "exception", "accepted"), [
@@ -330,9 +413,139 @@ def test_verifier_reports_compile_failure_without_exposing_test_body(tmp_path):
                    "  src/example.ts:1:2 - \x1b[91merror\x1b[0m TS2394: incompatible overload.\n"
                    "  private test body\nTest Suites: 1 failed\nTests: 0 total\n")
     detail = deepswe.compilation_failure(tmp_path)
-    assert "feature.test.ts" in detail and "TS2394" in detail and "private test body" not in detail
+    assert "TS2394" in detail and "feature.test.ts" not in detail and "private test body" not in detail
     out.write_text("FAIL feature.test.ts\nAssertion failed\nTest Suites: 1 failed\nTests: 1 failed\n")
     assert deepswe.compilation_failure(tmp_path) is None
+
+
+@pytest.mark.parametrize(("sample", "phase", "category"), [
+    ("ERROR collecting tests/test_internal.py\nImportError: cannot import private_reference\n1 error during collection",
+     "collection", "Python import error"),
+    ("SyntaxError: Unexpected token 'PRIVATE_SOURCE'\nNode.js v24", "startup", "JavaScript syntax error"),
+    ("Error: Cannot find module '/private/test_runner'\n", "startup", "Node module load error"),
+    ("    E   AssertionError: expected PRIVATE_VALUE", "execution", "Failing assertion"),
+])
+def test_verifier_failure_categories_never_export_log_text(tmp_path, sample, phase, category):
+    trial = tmp_path / "trial"
+    verifier = trial / "verifier"
+    verifier.mkdir(parents=True)
+    (trial / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": 0}}}))
+    (verifier / "reward.json").write_text('{"reward": 0}')
+    (verifier / "test-stderr.txt").write_text(sample)
+    saved = deepswe.read_result(tmp_path)
+    assert saved.reward == 0
+    assert saved.failureDiagnostic.model_dump() == {"phase": phase, "category": category}
+    assert not any(value in saved.model_dump_json() for value in ("PRIVATE", "private_reference", "test_internal", "test_runner"))
+
+
+@pytest.mark.parametrize("recovers", [False, True])
+async def test_deepswe_plan_budget_keeps_finished_peers_and_grades(store, profile, monkeypatch, recovers):
+    dispatched = []
+
+    async def provider(model, messages, **options):
+        actor = re.search(r"Your identifier is ([\w-]+)\.", messages[0]["content"])[1]
+        phase = options["phase"]
+        recovery = any("Plan recovery." in message["content"] for message in messages)
+        dispatched.append((actor, phase, recovery))
+        if phase == "build":
+            return result(tool("agent_finish", reason="No changes.", remaining=[]))
+        if actor != "worker-3":
+            return result(tool("plan_complete"))
+        if recovery:
+            assert {item["function"]["name"] for item in options["tools"]} == {"spec_edit", "board_write", "plan_complete", "plan_blocked"}
+            data = next(message["content"] for message in messages if "Plan recovery." in message["content"])
+            assert '"completedPlanners": ["worker-1", "worker-2"]' in data
+            return result(tool("plan_complete")) if recovers else result(tool("plan_blocked", reason="A dependency is unresolved."))
+        return result(tool("workspace_read", path="src.ts"))
+
+    async def grade(self, patch, tree):
+        assert patch == b""
+        return DeepSWEResult(reward=0)
+
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    condition = {**study_manifest(profile)["conditions"][0], "slots": [{"guidance": "neutral"}] * 3, "callLimit": 12}
+    svc = HarnessService(store, provider)
+    try:
+        state = svc.experiments.create_deepswe(profile, DeepSWECondition.model_validate(condition))
+        command(svc, state.id, "start")
+        completed = await wait_until(svc, state.id, lambda current: current.status == "completed")
+        benchmark = completed.experiment.deepswe
+        assert benchmark.planCallsReserved == {"worker-1": 1, "worker-2": 1, "worker-3": 2}
+        assert benchmark.callsReserved == len(dispatched) == (7 if recovers else 4)
+        assert benchmark.stopReason == (None if recovers else "plan_stalled")
+        assert len(completed.experiment.planningCompletions) == (3 if recovers else 2)
+        assert benchmark.verificationAttempts == 1
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize("resolution", ["restore", "abandon", "confirm"])
+async def test_destructive_deepswe_pr_requires_recovery_or_confirmation(store, profile, monkeypatch, resolution):
+    action = 0
+    pr_id = ""
+    original = profile.repository.joinpath("src.ts").read_bytes()
+
+    async def provider(model, messages, **options):
+        nonlocal action, pr_id
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        action += 1
+        if action == 1:
+            change = tool("workspace_delete", path="src.ts") if resolution == "confirm" else tool("workspace_write", path="src.ts", content="")
+            return result(change, tool("git_commit", message="Publish candidate"), tool("pr_open", description="Candidate", tasks=[]))
+        if action == 2:
+            pr_id = prior_tools(messages)[-1]["id"]
+            return result(tool("pr_merge", id=pr_id))
+        if action == 3:
+            blocked = prior_tools(messages)[-1]
+            assert blocked["code"] == "PR_DESTRUCTIVE_CHANGE"
+            assert blocked["paths"] == ["src.ts"]
+            if resolution == "abandon":
+                return result(tool("pr_abandon", id=pr_id, reason="The deletion was accidental."))
+            if resolution == "restore":
+                return result(tool("workspace_restore", path="src.ts", revision=profile.task.baseCommit),
+                              tool("git_commit", message="Restore original file"), tool("pr_open", description="Restore safely", tasks=[]))
+            return result(tool("pr_merge_confirmed", id=pr_id, paths=["wrong.ts"], reason="Reviewed."))
+        if action == 4 and resolution == "abandon":
+            return result(tool("pr_open", description="Reject reopening the abandoned tip", tasks=[]),
+                          tool("agent_finish", reason="Unsafe work abandoned.", remaining=[]))
+        if action == 4 and resolution == "restore":
+            restored = next(row for row in prior_tools(messages) if row.get("revision") == profile.task.baseCommit)
+            assert restored["bytes"] == len(original)
+            return result(tool("pr_merge", id=prior_tools(messages)[-1]["id"]),
+                          tool("agent_finish", reason="Original restored.", remaining=[]))
+        assert action == 4 and prior_tools(messages)[-1]["code"] == "PR_DESTRUCTIVE_CHANGE"
+        return result(tool("pr_merge_confirmed", id=pr_id, paths=["src.ts"], reason="The task requires removal."),
+                      tool("agent_finish", reason="Reviewed deletion.", remaining=[]))
+
+    async def grade(self, patch, tree):
+        assert bool(patch) == (resolution == "confirm")
+        return DeepSWEResult(reward=0)
+
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    condition = DeepSWECondition.model_validate(study_manifest(profile)["conditions"][0])
+    svc = HarnessService(store, provider)
+    try:
+        state = svc.experiments.create_deepswe(profile, condition)
+        command(svc, state.id, "start")
+        await asyncio.wait_for(svc.experiments.tasks[state.id], 20)
+        saved = svc.repo.get(state.id)
+        assert saved.status == "completed", (saved.error, action, [item.data for item in svc.repo.all(state.id, "tool")])
+        statuses = [record.data for record in svc.repo.all(state.id, "pr")]
+        assert saved.workers[0].state == "finished"
+        assert action == 4
+        assert saved.experiment.deepswe.stopReason is None
+        if resolution == "abandon":
+            assert statuses[-1]["status"] == "abandoned"
+            assert saved.experiment.frozen.mainCommit == profile.task.baseCommit
+            assert svc.experiments.git.submission_status(state.id, "worker-1")["workerCommit"] == statuses[-1]["sourceCommit"]
+        elif resolution == "confirm":
+            assert statuses[-1]["confirmedDestructivePaths"] == ["src.ts"]
+        else:
+            worktree = saved.experiment.repository.worktrees[0]
+            assert (Path(worktree.path) / "src.ts").read_bytes() == original
+    finally:
+        await svc.close()
 
 
 def test_private_edits_and_unpublished_commits_cannot_finish(tmp_path, profile, monkeypatch):

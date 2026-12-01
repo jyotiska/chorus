@@ -47,10 +47,11 @@ class Scenario(Contract):
 class ModelInfo(Contract):
     id: str
     label: str
-    provider: Literal["ollama", "openai", "openrouter"] = "ollama"
+    provider: Literal["ollama", "openai", "openrouter", "jarvislabs"] = "ollama"
     installed: bool | None = None
     available: bool | None = None
     unavailableReason: str | None = None
+    hiddenFromPicker: bool = Field(default=False, exclude_if=lambda hidden: not hidden)
 
 
 class Catalog(Contract):
@@ -112,7 +113,7 @@ class CallMetrics(Contract):
     phase: str
     attempt: int = Field(ge=1)
     model: str
-    route: Literal["openai", "openrouter", "ollama", "unknown"]
+    route: Literal["openai", "openrouter", "jarvislabs", "ollama", "unknown"]
     provider: str | None = None
     requestId: str | None = None
     input: int | None = Field(default=None, ge=0)

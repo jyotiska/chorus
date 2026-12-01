@@ -30,6 +30,7 @@ def response(text="A complete response.", **overrides):
 def credential(monkeypatch):
     monkeypatch.setenv("CHORUS_API_KEY", "test-chorus-secret")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-secret")
+    monkeypatch.setenv("JARVISLABS_API_KEY", "test-jarvislabs-secret")
 
 
 async def test_openai_request_normalizes_text_usage_and_strict_canvas_schema(caplog):
@@ -304,7 +305,7 @@ def test_catalog_reports_independent_provider_availability_and_never_exposes_key
     with TestClient(create_app(str(tmp_path / "api.sqlite3"), router)) as client:
         catalog = client.get("/api/v1/catalog").json()
         assert [item["id"] for item in catalog["models"]] == ["qwen3.5:0.8b-mlx", "qwen3.5:4b-mlx", "gpt-6-luna",
-            "gpt-6.1-terra", "gpt-6.2-sol", "deepseek/deepseek-v4.1-flash-1017", "minimax/minimax-m3.1-flash", "z-ai/glm-5.3-flash"]
+            "gpt-6.1-terra", "gpt-6.2-sol", "deepseek-v4.1-flash-1017", "minimax/minimax-m3.1-flash", "glm-5.3-flash"]
         assert catalog["defaultModel"] == "qwen3.5:4b-mlx"
         assert [item["available"] for item in catalog["models"]] == [False, False, True, True, True, True, True, True]
         assert catalog["models"][-1]["installed"] is None

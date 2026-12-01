@@ -23,7 +23,7 @@ def main():
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("CHORUS_", "OPENROUTER_")) and key != "OLLAMA_HOST"
+        if not key.startswith(("CHORUS_", "OPENROUTER_", "JARVISLABS_")) and key != "OLLAMA_HOST"
     }
     env["PYTHON_DOTENV_DISABLED"] = "1"
     env.setdefault("TIKTOKEN_CACHE_DIR", str(ROOT / ".cache/tiktoken"))

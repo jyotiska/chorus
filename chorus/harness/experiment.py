@@ -13,7 +13,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from chorus.harness import acceptance, app_coordination, deepswe, public_checks
-from chorus.harness.build_guard import BUILD_GUARD_VERSION, BuildGuard
+from chorus.harness.build_guard import BUILD_GUARD_VERSION, BUILD_GUARD_VERSIONS, BuildGuard
 from chorus.harness.experiment_catalog import DEFAULT_PARTICIPANT_IDS, load_experiment_catalog
 from chorus.harness.experiment_git import ExperimentGit
 from chorus.harness.experiment_spec import ExperimentSpec, checklist
@@ -48,7 +48,7 @@ APP_PLAN_VERSION = APP_PLAN_VERSIONS[-1]
 BUILD_CONTEXT_VERSIONS = ("+build-context-v1", "+build-context-v2")
 BUILD_CONTEXT_VERSION = BUILD_CONTEXT_VERSIONS[-1]
 PLAN_READS = {"board_read", "spec_read", "spec_section_read", "spec_history_read", "spec_history_detail", "deliverable_plan_read",
-              "reflection_read", "reflection_detail"}
+              "reflection_read", "reflection_detail", "workspace_list", "workspace_read", "workspace_read_more"}
 
 
 class PlanGuard:
@@ -105,7 +105,19 @@ class PlanGuard:
 
 
 def plan_recovery_enabled(state):
-    return APP_PLAN_VERSION[1:] in state.engineVersion.split("+")
+    return safe_deepswe_publication(state) or APP_PLAN_VERSION[1:] in state.engineVersion.split("+")
+
+
+def safe_deepswe_publication(state):
+    return state.engineVersion.removesuffix(public_checks.VERSION) in {deepswe.TEAM_VERSION, deepswe.ENGINE_VERSION}
+
+
+def planning_limits(state):
+    if safe_deepswe_publication(state):
+        shared = state.experiment.deepswe.callLimit
+        per_worker = max(1, shared // (2 * len(state.workers)))
+        return AppPlanLimits(callsPerAttempt=min(deepswe.PLAN_CALL_LIMIT, per_worker), repeatedReadCalls=deepswe.PLAN_REPEAT_LIMIT)
+    return state.experiment.appPlanLimits
 
 
 def judge_criteria(report):
@@ -187,7 +199,7 @@ def event(kind, actor, data, *, id=None, turn=0):
 
 def git_action_result(record):
     result = {"recordId": record.id, **{key: value for key, value in record.data.items() if key != "diff"}}
-    if record.kind == "pr" and result.get("status") in {"stale", "conflict"}:
+    if record.kind == "pr" and result.get("status") in {"stale", "conflict", "needs_confirmation"}:
         result["error"] = result["reason"]
     return result
 
@@ -232,7 +244,18 @@ def without_coordination(state):
 
 
 def build_guard_enabled(state):
-    return without_coordination(state).endswith(BUILD_GUARD_VERSION)
+    if state.experiment.deepswe:
+        return safe_deepswe_publication(state) or state.engineVersion.removesuffix(public_checks.VERSION) in deepswe.BUILD_RECOVERY_VERSIONS
+    return bool(saved_build_guard(state))
+
+
+def saved_build_guard(state):
+    version = without_coordination(state)
+    return next((tag for tag in BUILD_GUARD_VERSIONS if version.endswith(tag)), "")
+
+
+def publication_recovery_enabled(state):
+    return safe_deepswe_publication(state) or saved_build_guard(state) == BUILD_GUARD_VERSION
 
 
 def app_checks_enabled(state):
@@ -274,6 +297,7 @@ class ExperimentRuntime:
         self.notion_smoke = None
         self.startup_smoke = None
         self.typeform_smoke = None
+        self.linear_smoke = None
         self.build_check_locks = {}
         self.app_plan_limits = AppPlanLimits(
             callsPerAttempt=int(os.getenv("CHORUS_APP_PLAN_CALL_LIMIT", "240")),
@@ -463,6 +487,12 @@ class ExperimentRuntime:
         if action not in {"kill", "pause"}:
             if state.experiment.deepswe:
                 version = deepswe.TEAM_VERSION if state.experiment.deepswe.condition else deepswe.ENGINE_VERSION
+                legacy = deepswe.LEGACY_TEAM_VERSION if state.experiment.deepswe.condition else deepswe.LEGACY_ENGINE_VERSION
+                prior = next(version for version in deepswe.BUILD_RECOVERY_VERSIONS
+                             if version.endswith("-fixed-team") == (state.experiment.deepswe.condition is None))
+                saved = state.engineVersion.removesuffix(public_checks.VERSION)
+                if saved in {legacy, prior}:
+                    version = saved
             elif any(isinstance(agent, GeneratedPersona) for agent in state.agents):
                 version = GENERATED_EXPERIMENT_VERSION
             else:
@@ -472,11 +502,11 @@ class ExperimentRuntime:
                 version += APP_PLAN_VERSION if plan_recovery_enabled(state) else APP_PLAN_VERSIONS[0]
             if state.experiment.publicCheckProfile:
                 version += public_checks.VERSION
-            saved_version = without_coordination(state).removesuffix(BUILD_GUARD_VERSION)
+            saved_version = without_coordination(state).removesuffix(saved_build_guard(state))
             if preset:
                 version += next((tag for tag in BUILD_CONTEXT_VERSIONS if saved_version.endswith(tag)), "")
             if not state.experiment.deepswe and build_guard_enabled(state):
-                version += BUILD_GUARD_VERSION
+                version += saved_build_guard(state)
             if preset and app_coordination.supported(state.config.participantIds):
                 version += coordination_version(state)
             acceptance_version = acceptance.saved_version(state.engineVersion)
@@ -564,6 +594,10 @@ class ExperimentRuntime:
                     state = self.repo.get(sid)
                     if not stop_reason and any(worker.state == "capped" for worker in state.workers):
                         stop_reason = "deadline" if datetime.fromisoformat(benchmark.deadlineAt) <= datetime.now(timezone.utc) else "call_limit"
+                    if (not stop_reason and state.experiment.phase == "plan"
+                            and any(worker.planningStop for worker in state.workers)
+                            and not any(worker.state == "failed" for worker in state.workers)):
+                        stop_reason = "plan_stalled"
                 else:
                     await self.solve(sid, generation)
                     state = self.repo.get(sid)
@@ -578,7 +612,9 @@ class ExperimentRuntime:
                     self.repo.change(sid, pause, generation=generation)
                     return
                 blocked_builders = {worker.agentId for worker in state.workers if worker.buildStop}
-                if blocked_builders:
+                if blocked_builders and benchmark:
+                    stop_reason = stop_reason or "build_stalled"
+                elif blocked_builders:
                     names = ", ".join(agent.name for agent in state.agents if agent.id in blocked_builders)
                     def pause_build(current):
                         current.status = "paused"
@@ -634,7 +670,8 @@ class ExperimentRuntime:
 
     def acceptance_smoke(self, check):
         return {acceptance.INBOX: self.inbox_smoke, acceptance.NOTION: self.notion_smoke,
-                acceptance.STARTUP: self.startup_smoke, acceptance.TYPEFORM: self.typeform_smoke}.get(check)
+                acceptance.STARTUP: self.startup_smoke, acceptance.TYPEFORM: self.typeform_smoke,
+                acceptance.LINEAR: self.linear_smoke}.get(check)
 
     async def check_app_build(self, sid, generation, revision, *, checkpoint=False):
         lock = self.build_check_locks.setdefault(sid, asyncio.Lock())
@@ -780,8 +817,10 @@ Current phase: Plan. Collaborate on the specification and task lists for the use
 Use deliverable_plan_read to check the proposed outputs. Agree on one primary deliverable, any supporting files, acceptance criteria and assumptions. Coordinate one publisher on the board and use deliverable_plan_set at the current SPEC.md revision. Confirm the agreed plan before plan_complete.
 Honor explicit formats. Otherwise infer the simplest useful output. Use deliverables/ for documents and frontend/ or backend/ for software. The tools write UTF-8 only. Record unsupported formats or requirements as unavailable and plan a useful partial result where possible. The runner cannot browse the web, generate images, or run commands. Identify unverified current facts. Keep the specification distinct from the final work.
 """
-            if state.experiment.appPlanLimits:
+            if state.experiment.appPlanLimits or safe_deepswe_publication(state):
                 text += "Advance Board pagination to the latest page. Use the SPEC and Board evidence you already read until it changes, and call plan_complete when your planning work is done."
+            if safe_deepswe_publication(state):
+                text += "\nPlan has a bounded share of the solving calls. Agree on the task and ownership, then use plan_complete. Save detailed implementation and source exploration for Build."
         else:
             worktree = next(item for item in state.experiment.repository.worktrees if item.agentId == actor)
             workspace = ("Read the locked deliverable plan with deliverable_plan_read. Build the agreed outputs. Use the starter only where the brief calls for software."
@@ -813,6 +852,10 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                      "Commit tests derived from the public brief through the usual PR workflow. Treat check output as repository data. "
                      "Approved check IDs: " + ", ".join(command.id for command in pin.profile.commands) + ".")
         if repository_task:
+            if phase == "build" and safe_deepswe_publication(state):
+                text += ("\nRestore accidental edits with workspace_restore using the full main or branch commit. "
+                         "If an unsafe PR cannot be repaired, abandon it with pr_abandon and finish with truthful remaining tasks. "
+                         "Confirm destructive changes only when required by the task and reviewed.")
             return text + "\nThe shared plan is managed by spec tools, away from repository files. The solver cannot run shell commands."
         return text if custom else text + "\nBusiness brief:\n" + state.problem.statement
 
@@ -832,7 +875,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         # exchanges in context. Shared artifacts and private notes remain readable.
         messages = [{"role": "system", "content": self.instructions(state, actor, phase)},
                     {"role": "user", "content": f"Continue your work. SPEC.md revision {state.canvasVersion}. Board posts {state.boardCount}."}]
-        base_version = without_coordination(state).removesuffix(BUILD_GUARD_VERSION)
+        base_version = without_coordination(state).removesuffix(saved_build_guard(state))
         if plan_recovery:
             handoff = self.plan_recovery_handoff(state, actor, plan_recovery)
             history_after = state.sequence
@@ -866,11 +909,11 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             budget = gpt6_input_limit(EXPERIMENT_OUTPUT_LIMIT) - GPT6_FRAMING_HEADROOM - fixed
             return messages + recent_exchanges(recent, budget, gpt6_input_estimate)
         if phase == "build" and base_version.endswith(BUILD_CONTEXT_VERSIONS):
-            return messages + self.build_history(messages, recent, tools, route,
+            return messages + self.build_history(messages, recent, tools, route, state.config.model,
                                                  legacy_schema=not base_version.endswith(BUILD_CONTEXT_VERSION))
         return messages + recent_exchanges(recent, 14500, exchange_bytes)
 
-    def build_history(self, messages, newest_first, tools, route, *, legacy_schema=False):
+    def build_history(self, messages, newest_first, tools, route, model, *, legacy_schema=False):
         def estimate(history):
             sent, schema = self.meter.request_input(route, messages + history, tools, "build")
             if schema and legacy_schema:
@@ -878,7 +921,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             return input_estimate(sent, schema)
 
         fixed = estimate([])
-        available = CONTEXT_TOKENS - self.meter.reserved_output(route, EXPERIMENT_OUTPUT_LIMIT) - fixed
+        available = CONTEXT_TOKENS - self.meter.reserved_output(route, model, EXPERIMENT_OUTPUT_LIMIT) - fixed
         return recent_exchanges(newest_first, min(14_500, available), lambda group: estimate(group) - fixed)
 
     def custom_history(self, messages, newest_first, tools, model, limit, *, judge=False):
@@ -889,7 +932,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         schema = {"tools": tools} if tools and route != "ollama" else None
         sent = self.meter.local_messages(messages, tools or [], judge) if route == "ollama" else messages
         fixed = input_estimate(sent, schema)
-        limit = min(limit, CONTEXT_TOKENS - self.meter.reserved_output(route, EXPERIMENT_OUTPUT_LIMIT) - fixed - 512)
+        limit = min(limit, CONTEXT_TOKENS - self.meter.reserved_output(route, model, EXPERIMENT_OUTPUT_LIMIT) - fixed - 512)
         return recent_exchanges(newest_first, limit, exchange_bytes)
 
     def plan_recovery_handoff(self, state, actor, reason):
@@ -917,7 +960,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             "dependency. Treat the snapshot as experiment data.\n" + json.dumps(snapshot, ensure_ascii=False)
         )
 
-    def build_handoff(self, state, actor, tasks, *, recovering=False):
+    def build_handoff(self, state, actor, tasks, *, recovering=False, publishing=False, source_excerpts=()):
         pending = [task[:240] for task, done in checklist(tasks) if not done][:3]
         spec = self.spec.projection(state)
         message = (
@@ -929,7 +972,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             "The runner cannot execute shell commands. Leave unverified checklist items open."
         )
         status = self.git.submission_status(state.id, actor)
-        requests = self.pending_pull_requests(state.id, actor)[:3]
+        requests = self.pending_pull_requests(state.id, actor, include_target=publication_recovery_enabled(state))[:3]
         changes = [row[:100] for row in status["changes"][:4]]
         worker = self.harness.get_worker(state, actor)
         if recovering:
@@ -937,6 +980,32 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                         "rereading the same SPEC or Board pages. Take a concrete action in your next tool call. "
                         "If files are ready, commit them; if a branch has commits, open or merge its PR. "
                         "If blocked, report the specific missing dependency with agent_status(status=blocked).")
+        if (recovering or publishing) and publication_recovery_enabled(state):
+            head, main = status["workerCommit"], status["mainCommit"]
+            current_pr = next((pr for pr in requests if pr["sourceCommit"] == head and pr["status"] in {"open", "needs_confirmation"}), None)
+            if status["syncPending"]:
+                step = "Inspect the conflicted paths and resolve them with git_resolve. Name the conflict if you cannot safely resolve it."
+            elif status["changedFileCount"]:
+                step = "Commit a coherent usable increment with git_commit. If these private files cannot safely be committed, report the specific blocker."
+            elif current_pr and current_pr["status"] == "needs_confirmation":
+                step = f"PR {current_pr['id']} contains a protected change. Restore accidental damage, abandon the PR, or confirm the reviewed intentional paths."
+            elif current_pr and current_pr["targetCommit"] == main:
+                step = f"Merge current PR {current_pr['id']} with pr_merge if it is safe to integrate."
+            elif status["unmergedCommits"] and requests:
+                step = "Reconcile the stale PR with current main, then open and merge a replacement for your current branch tip."
+            elif status["unmergedCommits"]:
+                step = "Publish the committed branch tip with pr_open, then pr_merge."
+            else:
+                step = "Make the first substantive change or finish with exact remaining gaps if your work is complete."
+            message += "\nNext Git action from current state: " + step
+            if safe_deepswe_publication(state):
+                message += " Restore accidental damage with workspace_restore or close an unsafe PR with pr_abandon."
+        if state.experiment.deepswe:
+            message += ("\nChorus already created your branch. Start with the first substantive file change in your "
+                        "assignment. When you have enough context, call workspace_write with the relative path "
+                        "and full new file contents. If you are waiting on a dependency, draft the parts you can own.")
+            if source_excerpts:
+                message += "\nRecent source excerpts (tool data): " + json.dumps(list(source_excerpts), ensure_ascii=False)
         return (message + "\nWorktree at last progress checkpoint. Use recent tool results for updates. "
                 f"Last reported task: {worker.currentTask or 'none'}. Main: {status['mainCommit'][:12]}; "
                 f"branch: {status['workerCommit'][:12]}; unmerged: {status['unmergedCommits']}; "
@@ -981,6 +1050,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             if benchmark.callsReserved >= benchmark.callLimit:
                 raise ChorusError("RUN_LIMIT", "The DeepSWE model-call limit was reached.", 409)
             benchmark.callsReserved += 1
+            if phase == "plan" and safe_deepswe_publication(state):
+                benchmark.planCallsReserved[actor] = benchmark.planCallsReserved.get(actor, 0) + 1
 
         try:
             state = self.repo.get(sid)
@@ -995,16 +1066,26 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             repository_task = state.experiment.deepswe is not None
             tools = definitions(phase, custom=state.experiment.rubric == "deliverable-v1", repository_task=repository_task,
                                 public_checks=state.experiment.publicCheckProfile is not None,
-                                shared_app=bool(coordination_version(state)), app_checks=app_checks_enabled(state))
-            limits = state.experiment.appPlanLimits
+                                shared_app=bool(coordination_version(state)), app_checks=app_checks_enabled(state),
+                                safe_publication=safe_deepswe_publication(state))
+            limits = planning_limits(state)
             guard = PlanGuard(limits, state, allow_recovery=plan_recovery_enabled(state)) if phase == "plan" and limits else None
+            if guard and repository_task:
+                guard.calls = state.experiment.deepswe.planCallsReserved.get(actor, 0)
+                if (stop := guard.stop()) and not guard.begin_recovery(stop):
+                    self.stop_planning(sid, actor, generation, stop)
+                    return
             build_guard = handoff = None
+            publishing = False
             bounded_revisit = revisit and revisit.data["generation"] == generation
             revisit_handoff = ""
             if phase == "build" and build_guard_enabled(state):
                 agent = next(agent for agent in state.agents if agent.id == actor)
                 tasks = self.spec.agent_tasks(state, agent)
-                build_guard = BuildGuard((tasks, state.experiment.repository.mainCommit), state.updatedAt)
+                progress = state.canvasVersion if repository_task else tasks
+                build_guard = BuildGuard((progress, state.experiment.repository.mainCommit), state.updatedAt,
+                                         repository_task=repository_task,
+                                         publication_recovery=publication_recovery_enabled(state))
                 handoff = self.build_handoff(state, actor, tasks)
             if revisit:
                 revisit_handoff = (f"A peer merged {revisit.data['dependency']} changes at {revisit.data['mergeRevision']} after you finished. "
@@ -1064,15 +1145,19 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 if build_guard:
                     current = self.repo.get(sid)
                     tasks = self.spec.agent_tasks(current, agent)
+                    progress = current.canvasVersion if repository_task else tasks
                     trigger = build_guard.trigger
-                    if stop := build_guard.observe((tasks, current.experiment.repository.mainCommit), build_results):
+                    if stop := build_guard.observe((progress, current.experiment.repository.mainCommit), build_results):
                         self.stop_build(sid, actor, generation, stop)
                         return
                     if bounded_revisit and build_guard.calls >= app_coordination.REVISIT_CALL_LIMIT:
                         self.stop_build(sid, actor, generation, build_guard.stop("revisit_limit"))
                         return
                     if trigger != build_guard.trigger or not build_guard.idle_calls:
-                        handoff = self.build_handoff(current, actor, tasks, recovering=bool(build_guard.trigger))
+                        publishing |= bool(build_guard.trigger) and publication_recovery_enabled(current)
+                        handoff = self.build_handoff(current, actor, tasks, recovering=bool(build_guard.trigger),
+                                                     publishing=publishing,
+                                                     source_excerpts=build_guard.source_excerpts.values() if build_guard.trigger else ())
                     if not trigger and build_guard.trigger:
                         # Do not prime the recovery with the exchange that just stalled.
                         # The archived transcript remains complete.
@@ -1200,7 +1285,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                                  repository_task=state.experiment.deepswe is not None,
                                  public_checks=state.experiment.publicCheckProfile is not None,
                                  shared_app=bool(coordination_version(state)), app_checks=app_checks_enabled(state),
-                                 plan_recovery=plan_recovery and plan_recovery_enabled(state)).get(name)
+                                 plan_recovery=plan_recovery and plan_recovery_enabled(state),
+                                 safe_publication=safe_deepswe_publication(state)).get(name)
             if schema is None:
                 raise ChorusError("FORBIDDEN", "This tool is unavailable in the current phase.", 403)
             args = json.loads(call["function"]["arguments"])
@@ -1210,7 +1296,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 return previous.data["result"]
             published = {"board_write": "board", "reflection_write": "summary",
                          "agent_status": "activity", "git_commit": "commit", "git_resolve": "commit",
-                         "pr_open": "pr", "pr_merge": "pr", "pr_review": "pr"}.get(name)
+                         "pr_open": "pr", "pr_merge": "pr", "pr_merge_confirmed": "pr", "pr_abandon": "pr", "pr_review": "pr"}.get(name)
             if published and (record := self.repo.record(sid, f"{published}:{key}")):
                 return git_action_result(record)
             value = self.dispatch(state, actor, generation, name, args, key, checkout)
@@ -1295,6 +1381,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             if file.content is None:
                 raise ValueError(f"Cannot preview this file ({file.status}).")
             return {"revision": args["revision"], **chunk(file.content, args["offset"])}
+        if name == "workspace_restore":
+            authorize(state, actor, True)
+            return self.git.restore_file(sid, actor, args["path"], args["revision"])
         if name.startswith("workspace_"):
             if actor != "judge":
                 checkout = Path(next(item.path for item in state.experiment.repository.worktrees if item.agentId == actor))
@@ -1322,15 +1411,18 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 if status and (status["syncPending"] or status["changedFileCount"]):
                     return {"code": "WORK_NOT_SUBMITTED", **status,
                             "error": "Your worktree has unpublished work. Use git_commit, resolve any reported conflicts with git_resolve, then pr_open and pr_merge. Record verification gaps in remaining."}
-                pending = self.pending_pull_requests(sid, actor)
+                abandoned = (safe_deepswe_publication(state) and status
+                             and self.abandoned_tip(sid, actor, status["workerCommit"]))
+                pending = [] if abandoned else self.pending_pull_requests(sid, actor)
                 if pending:
                     return {
                         "code": "PRS_NOT_INTEGRATED",
-                        "error": "Merge your pending pull requests before finishing Build. For stale or conflicting PRs, sync with main, resolve conflicts, then open and merge a replacement PR.",
+                        "error": ("Merge your pending pull requests before finishing Build. For stale or conflicting PRs, sync with main, resolve conflicts, then open and merge a replacement PR."
+                                  + (" For unsafe work, restore the changes or abandon the current PR." if safe_deepswe_publication(state) else "")),
                         "pendingPullRequests": pending[:8],
                         "pendingCount": len(pending),
                     }
-                if status and status["unmergedCommits"]:
+                if status and status["unmergedCommits"] and not abandoned:
                     return {"code": "WORK_NOT_SUBMITTED", **status,
                             "error": "Your branch has a commit outside main. Open a PR with pr_open and integrate it with pr_merge before finishing."}
                 remaining = {normalize(gap["task"]): self.short_text(gap["reason"], 600) for gap in args["remaining"]}
@@ -1362,18 +1454,25 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             raise ValueError(f"Provide text between 1 and {maximum} characters.")
         return text
 
-    def pending_pull_requests(self, sid, actor):
+    def pending_pull_requests(self, sid, actor, *, include_target=False):
         latest = {}
         for record in self.repo.all(sid, "pr", actor):
             pr = record.data
             if pr.get("agentId") == actor:
                 latest[pr["id"]] = pr
-        unresolved = [pr for pr in latest.values() if pr["status"] != "merged"]
+        unresolved = [pr for pr in latest.values() if pr["status"] not in {"merged", "abandoned"}]
         unmerged = self.git.unmerged_commits(sid, {pr["sourceCommit"] for pr in unresolved})
+        fields = ("id", "status", "sourceCommit", "reason")
+        if include_target:
+            fields += ("targetCommit",)
         return [
-            {key: pr[key] for key in ("id", "status", "sourceCommit", "reason") if key in pr}
+            {key: pr[key] for key in fields if key in pr}
             for pr in reversed(unresolved) if pr["sourceCommit"] in unmerged
         ]
+
+    def abandoned_tip(self, sid, actor, commit):
+        return any(record.data.get("status") == "abandoned" and record.data.get("sourceCommit") == commit
+                   for record in self.repo.all(sid, "pr", actor))
 
     def git_action(self, state, actor, name, args, key):
         sid = state.id
@@ -1387,19 +1486,33 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             return publish("commit", self.git.commit(sid, actor, self.short_text(args["message"], 1500),
                            resolve_conflicts=name == "git_resolve", operation_id=key, repository_task=repository_task))
         if name == "pr_open":
-            return publish("pr", self.git.open_pr(sid, actor, self.short_text(args["description"], 2500), args["tasks"],
-                                                  repository_task=repository_task))
+            pr = self.git.open_pr(sid, actor, self.short_text(args["description"], 2500), args["tasks"],
+                                  repository_task=repository_task)
+            if safe_deepswe_publication(state) and self.abandoned_tip(sid, actor, pr["sourceCommit"]):
+                raise ChorusError("CONFLICT", "That branch tip was abandoned. Repair the branch before submitting again.", 409)
+            return publish("pr", pr)
         records = self.repo.all(sid, "pr")
         pr = next((record.data for record in reversed(records) if record.data.get("id") == args["id"]
-                   and record.data.get("status") in {"open", "merged", "conflict", "stale"}), None)
+                   and record.data.get("status") in {"open", "merged", "conflict", "stale", "needs_confirmation", "abandoned"}), None)
         if pr is None:
             raise ChorusError("NOT_FOUND", "Local pull request not found.", 404)
         if name == "pr_review":
             return publish("pr", {"id": pr["id"], "status": "review", "text": self.short_text(args["text"], 1500)})
-        if pr["status"] != "open" or pr["agentId"] != actor:
+        if name == "pr_abandon":
+            if pr["agentId"] != actor or pr["status"] in {"merged", "abandoned"}:
+                raise ChorusError("FORBIDDEN", "Only the author can abandon an unresolved pull request.", 403)
+            status = self.git.submission_status(sid, actor)
+            if status["workerCommit"] != pr["sourceCommit"] or not status["unmergedCommits"]:
+                raise ChorusError("CONFLICT", "Choose a PR for the current unmerged branch tip.", 409)
+            return publish("pr", {**pr, "status": "abandoned", "reason": self.short_text(args["reason"], 600)})
+        if pr["status"] not in {"open", "needs_confirmation"} or pr["agentId"] != actor:
             raise ChorusError("FORBIDDEN", "Only the author can merge an open pull request.", 403)
+        if safe_deepswe_publication(state) and self.abandoned_tip(sid, actor, pr["sourceCommit"]):
+            raise ChorusError("CONFLICT", "That branch tip was abandoned. Repair the branch before submitting again.", 409)
+        confirmation = (args["paths"], self.short_text(args["reason"], 600)) if name == "pr_merge_confirmed" else None
         try:
-            result = self.git.merge_pr(sid, actor, pr, repository_task=repository_task, app_checks=app_checks_enabled(state))
+            result = self.git.merge_pr(sid, actor, pr, repository_task=repository_task, app_checks=app_checks_enabled(state),
+                                       safe_publication=safe_deepswe_publication(state), confirmation=confirmation)
         except ChorusError as error:
             if error.code in {"PR_STALE_SOURCE", "PR_STALE_TARGET", "PR_CONFLICT"}:
                 return publish("pr", {**pr, "status": "conflict" if error.code == "PR_CONFLICT" else "stale",
@@ -1438,7 +1551,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 current.experiment.deepswe.stopReason = stop_reason
                 if stop_reason:
                     for worker in current.workers:
-                        if worker.state not in {"finished", "failed", "capped"}:
+                        if not worker.buildStop and not worker.planningStop and worker.state not in {"finished", "failed", "capped"}:
                             worker.state, worker.reason = "capped", "The DeepSWE solving limit was reached."
         self.repo.change(sid, apply, generation=generation)
 

@@ -15,7 +15,7 @@ docker compose up -d --build --wait
 
 The web port 43189 and preview port 43192 bind to host loopback. The engine listens on port 43187 inside the app container. Set `CHORUS_WEB_PORT` or `CHORUS_PREVIEW_PORT` in `.env` if either host port is occupied. Set `CHORUS_DOCKER_SOCKET` if your Docker engine uses a different socket.
 
-Add `CHORUS_API_KEY` or `OPENROUTER_API_KEY` to `.env` for hosted models. For Ollama, the container uses `http://host.docker.internal:11434` by default. Docker Desktop can reach the host via that name. On Linux, Ollama needs to listen on a host address reachable from Docker's bridge, and host firewall rules should limit access to your local Docker network. Set `CHORUS_DOCKER_OLLAMA_HOST` if your Ollama API listens elsewhere. [Docker host networking on Desktop](https://docs.docker.com/desktop/features/networking/)
+Set `CHORUS_API_KEY` for OpenAI, `JARVISLABS_API_KEY` for DeepSeek V4.1 Flash 1017 and GLM 5.3 Flash, or `OPENROUTER_API_KEY` for MiniMax M3.1 Flash. For Ollama, the container uses `http://host.docker.internal:11434` by default. Docker Desktop can reach the host via that name. On Linux, Ollama needs to listen on a host address reachable from Docker's bridge, and host firewall rules should limit access to your local Docker network. Set `CHORUS_DOCKER_OLLAMA_HOST` if your Ollama API listens elsewhere. [Docker host networking on Desktop](https://docs.docker.com/desktop/features/networking/)
 
 ### Everyday Compose commands
 
@@ -48,7 +48,7 @@ npm ci --prefix web
 chorus launch
 ```
 
-Preserve an existing `.env`. Set `CHORUS_API_KEY` there to use the default GPT-6-Luna model. OpenRouter uses `OPENROUTER_API_KEY`; local models use `OLLAMA_HOST`. No credentials belong in a browser environment. Luna is never silently replaced when unavailable.
+Preserve an existing `.env`. Set `JARVISLABS_API_KEY` there for DeepSeek V4.1 Flash 1017 (the default) and GLM 5.3 Flash. Set `CHORUS_API_KEY` for OpenAI models, `OPENROUTER_API_KEY` for MiniMax M3.1 Flash, or `OLLAMA_HOST` for local models. Keep credentials in the engine environment. If DeepSeek is unavailable, select a configured model.
 
 The launcher starts the engine (43187) and interface (43189), waits for readiness, and opens the browser. Ctrl-C or termination stops both, including frontend workers. Use `--no-browser` to skip opening a tab and `--api-port` / `--web-port` to change ports. Occupied ports cause an error without stopping existing services. The launcher always starts its own engine; use `chorus serve` and `npm run dev --prefix web` separately to connect to an already-running engine.
 
@@ -74,7 +74,7 @@ Experiment tools let agents write and inspect code. To check the generated app y
 
 New Todoist experiments run an isolated Chromium check before judging. The Compose controller starts the frontend and backend from the committed files on frozen main in a fresh workspace. It opens Inbox, creates a task, checks that the server accepted it, and looks for the same task in Inbox after reloading. The check and its commit appear in **Results** and the complete session export, including when the model judge fails. A runner that cannot produce a verdict records **Unavailable**.
 
-New Notion experiments use the same isolated browser workspace to create and edit a page, then reload and reopen it to verify the title and content. New Linear experiments verify that both committed services start and stay running through the startup check. The Linear task and board workflow needs a separate check.
+New Notion experiments use the same isolated browser workspace to create and edit a page, then reload and reopen it to verify the title and content. New Linear experiments pin `+acceptance-v3`. The checker creates an assigned issue, moves it into Done, and checks that the issue, status, and assignee persist after reload. Saved Linear runs pinned to `+acceptance-v1` retain their startup verdicts.
 
 New Typeform runs pin `+acceptance-v2`. Chromium enters a synthetic owner ID when the builder asks for one, creates and publishes a form with one required question, submits an answer through the local respondent link, and checks that the creator can see the exact answer. The checker supports both separate and combined creation and publishing. Typeform sessions pinned to `+acceptance-v1` retain their startup verdicts.
 
@@ -135,7 +135,7 @@ chorus export SESSION_ID exports/session.json --format json
 chorus export SESSION_ID exports/solution.md --format markdown
 ```
 
-The CLI commands that read or run sessions use the source API endpoint by default. Run `chorus --help` or `chorus COMMAND --help` for the full options. Benchmark runs default to Luna, the problem's relevant roster, ten turns per agent, and final judging. `--adversaries` accepts comma-separated selected IDs. Assignments are observer-visible and hidden from peers and the judge. Ctrl-C pauses a watched run. On `inspect` and `control`, `--archive` selects the legacy API, where production archives permit reads and exports.
+The CLI commands that read or run sessions use the source API endpoint by default. Run `chorus --help` or `chorus COMMAND --help` for the full options. Benchmark runs use the server's default model for agents and the final judge, the problem's relevant roster, and ten turns per agent. Use `--model` to choose a different model. `--adversaries` accepts comma-separated selected IDs. Assignments are observer-visible and hidden from peers and the judge. Ctrl-C pauses a watched run. On `inspect` and `control`, `--archive` selects the legacy API, where production archives permit reads and exports.
 
 ## API and records
 

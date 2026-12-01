@@ -63,7 +63,8 @@ JUDGE_TOOLS = {
 }
 
 
-def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False, plan_recovery=False):
+def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False,
+                plan_recovery=False, safe_publication=False):
     if phase == "verify":
         return {}
     if phase == "judge":
@@ -103,6 +104,21 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
         tools["workspace_write"] = ("Write a UTF-8 file at a repository-relative path.", BUILD_TOOLS["workspace_write"][1])
         tools["workspace_delete"] = ("Delete a regular file in your worktree.", parameters(path=S))
         tools["workspace_rename"] = ("Move a regular file to an unused path in your worktree.", parameters(path=S, destination=S))
+    if safe_publication and phase == "build":
+        tools["workspace_restore"] = (
+            "Restore one regular file in your worktree from an exact commit on main or your branch. Replaces private edits to that path.",
+            parameters(path=S, revision=S),
+        )
+        tools["pr_abandon"] = (
+            "Close your unsafe PR for the current committed branch tip. Its commits remain on your branch and cannot be merged from that tip. "
+            "After abandoning a clean branch tip, you may finish with the abandoned tasks listed in remaining.",
+            parameters(id=S, reason=S),
+        )
+        tools["pr_merge_confirmed"] = (
+            "Merge only when every deletion or severe truncation reported by pr_merge is intentional and reviewed against the task. "
+            "Provide the exact reported paths and the reason for the changes. Restore accidental damage or abandon the PR instead.",
+            parameters(id=S, paths={"type": "array", "items": S}, reason=S),
+        )
     if public_checks and phase == "build":
         tools["public_check_run"] = ("Request an approved public check for the current merged main commit. Use the full commit SHA.",
                                      parameters(checkId=S, commit=S))
@@ -111,12 +127,13 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
     return tools
 
 
-def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False, plan_recovery=False):
+def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False,
+                plan_recovery=False, safe_publication=False):
     return [
         {"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
         for name, (description, schema) in tool_schema(phase, custom=custom, repository_task=repository_task,
                                                        public_checks=public_checks, shared_app=shared_app, app_checks=app_checks,
-                                                       plan_recovery=plan_recovery).items()
+                                                       plan_recovery=plan_recovery, safe_publication=safe_publication).items()
     ]
 
 
@@ -186,17 +203,18 @@ def workspace_action(root, name, args, *, write=False, custom=False, repository_
     elif len(content) > 120000 or not args["path"].startswith(("frontend/", "backend/")):
         raise ValueError("Write at most 120 KB to a file inside frontend/ or backend/.")
     target.parent.mkdir(parents=True, exist_ok=True)
+    write_file(target, content, target.stat().st_mode & 0o777 if target.exists() else 0o644)
+    return {"path": args["path"], "bytes": len(content)}
+
+
+def write_file(target, content, mode):
     temporary = None
     try:
         with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(content)
-        if target.exists():
-            temporary.chmod(target.stat().st_mode & 0o777)
-        else:
-            temporary.chmod(0o644)
+        temporary.chmod(mode)
         os.replace(temporary, target)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
-    return {"path": args["path"], "bytes": len(content)}

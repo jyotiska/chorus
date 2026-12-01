@@ -3,6 +3,7 @@ import json
 import os
 from importlib.resources import files
 from chorus.contracts import Catalog, SessionConfig, Scenario, Agent
+from chorus.llm.model_ids import find_model
 from chorus.services.errors import ChorusError
 
 
@@ -21,6 +22,6 @@ def resolve_config(config: SessionConfig, catalog: Catalog) -> tuple[Scenario, l
         raise ChorusError("INVALID_REQUEST", "Nanoville supports at most five participants.", 400)
     if any(a.collection != scenario.collection for a in agents):
         raise ChorusError("INVALID_REQUEST", "Participants must belong to this scenario collection.", 400)
-    if config.model not in {m.id for m in catalog.models}:
+    if find_model(catalog.models, config.model) is None:
         raise ChorusError("INVALID_REQUEST", "Choose one of the configured models.", 400)
     return scenario, agents

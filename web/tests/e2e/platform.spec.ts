@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
+import { showLocalFixtures } from "./catalog-fixtures";
 
-test("selects an OpenRouter model and submits its namespaced ID", async ({ page }) => {
+test("selects the Jarvis Labs model and submits its API ID", async ({ page }) => {
   await page.route("**/api/chorus/catalog", async (route) => {
     const response = await route.fetch();
     const catalog = await response.json();
@@ -9,20 +10,20 @@ test("selects an OpenRouter model and submits its namespaced ID", async ({ page 
   });
   await page.route("**/api/chorus/sessions", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
-    expect(route.request().postDataJSON().model).toBe("deepseek/deepseek-v4.1-flash-1017");
-    await route.fulfill({ status: 502, json: { code: "MODEL_REQUEST_FAILED", error: "OpenRouter selection verified.", requestId: "test" } });
+    expect(route.request().postDataJSON().model).toBe("deepseek-v4.1-flash-1017");
+    await route.fulfill({ status: 502, json: { code: "MODEL_REQUEST_FAILED", error: "Jarvis Labs selection verified.", requestId: "test" } });
   });
   await page.goto("/archive");
   await page.getByRole("combobox").first().click();
   await page.getByRole("option", { name: "debate", exact: true }).click();
   await page.getByRole("combobox", { name: "Model", exact: true }).click();
-  await expect(page.getByText("OpenRouter", { exact: true })).toBeVisible();
+  await expect(page.getByText("Jarvis Labs", { exact: true })).toBeVisible();
   await page.getByRole("option", { name: "DeepSeek V4.1 Flash 1017", exact: true }).click();
   await page.getByRole("button", { name: "Run Simulation", exact: true }).click();
-  await expect(page.getByText("OpenRouter selection verified.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Jarvis Labs selection verified.", { exact: true })).toBeVisible();
 });
 
-test("offers models across three provider groups and submits the selected OpenAI model", async ({ page }) => {
+test("hides Qwen in the archive picker and submits the selected OpenAI model", async ({ page }) => {
   await page.route("**/api/chorus/catalog", async (route) => {
     const response = await route.fetch();
     const catalog = await response.json();
@@ -38,9 +39,10 @@ test("offers models across three provider groups and submits the selected OpenAI
   await page.getByRole("combobox").first().click();
   await page.getByRole("option", { name: "debate", exact: true }).click();
   const model = page.getByRole("combobox", { name: "Model", exact: true });
-  await expect(model).toContainText("Qwen 3.5 4B MLX");
+  await expect(model).toContainText("Choose a model");
+  await expect(page.getByRole("button", { name: "Run Simulation", exact: true })).toBeDisabled();
   await model.click();
-  await expect(page.getByRole("option")).toHaveText(["Qwen 3.5 0.8B MLX", "Qwen 3.5 4B MLX", "GPT-6-Luna", "GPT-6.1 Terra", "GPT-6.2 Sol",
+  await expect(page.getByRole("option")).toHaveText(["GPT-6-Luna", "GPT-6.1 Terra", "GPT-6.2 Sol",
     "DeepSeek V4.1 Flash 1017", "MiniMax M3.1 Flash", "GLM 5.3 Flash"]);
   await expect(page.getByText("OpenAI APIs", { exact: true })).toBeVisible();
   await page.getByRole("option", { name: "GPT-6.2 Sol", exact: true }).click();
@@ -49,6 +51,7 @@ test("offers models across three provider groups and submits the selected OpenAI
 });
 
 test("shows unconfigured OpenAI as unavailable without blocking local models", async ({ page }) => {
+  await showLocalFixtures(page);
   await page.goto("/archive");
   await page.getByRole("combobox").first().click();
   await page.getByRole("option", { name: "debate", exact: true }).click();
@@ -63,6 +66,7 @@ test("shows unconfigured OpenAI as unavailable without blocking local models", a
   }
 });
 test("runs a catalog scenario through Chorus and restores the same session on reload", async ({ page, request }) => {
+  await showLocalFixtures(page);
   await page.goto("/archive");
   await page.getByRole("combobox").first().click();
   await page.getByRole("option", { name: "debate", exact: true }).click();
@@ -92,6 +96,7 @@ test("the application can display and control an existing platform session", asy
 });
 
 test("sets multiple adversaries and restores fixed observer assignments", async ({ page, request }) => {
+  await showLocalFixtures(page);
   await request.post("http://127.0.0.1:11436/reset", { data: {} });
   await page.goto("/archive");
   await page.getByRole("combobox").first().click();

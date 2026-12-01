@@ -70,7 +70,7 @@ def snapshot(svc):
 @pytest.fixture(autouse=True)
 def isolated_environment(monkeypatch):
     for name in list(os.environ):
-        if name.startswith(("CHORUS_", "OPENROUTER_")) or name == "OLLAMA_HOST":
+        if name.startswith(("CHORUS_", "OPENROUTER_", "JARVISLABS_")) or name == "OLLAMA_HOST":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 

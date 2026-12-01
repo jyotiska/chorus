@@ -3284,6 +3284,7 @@
               "notion_page_create",
               "app_services_start",
               "typeform_response_roundtrip",
+              "linear_issue_status",
               "workshop_earliest_finish"
             ],
             "title": "Id"
@@ -3534,7 +3535,8 @@
               "repeated_reads",
               "no_progress",
               "reported_blocker",
-              "revisit_limit"
+              "revisit_limit",
+              "publication_blocked"
             ],
             "title": "Reason"
           },
@@ -3594,6 +3596,7 @@
             "enum": [
               "openai",
               "openrouter",
+              "jarvislabs",
               "ollama",
               "unknown"
             ],
@@ -4548,6 +4551,31 @@
         ],
         "title": "DeepSWECondition"
       },
+      "DeepSWEFailureDiagnostic": {
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "startup",
+              "collection",
+              "execution",
+              "compilation"
+            ],
+            "title": "Phase"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "phase",
+          "category"
+        ],
+        "title": "DeepSWEFailureDiagnostic"
+      },
       "DeepSWERequest": {
         "properties": {
           "task": {
@@ -4618,6 +4646,16 @@
               }
             ],
             "title": "Compilationfailure"
+          },
+          "failureDiagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeepSWEFailureDiagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -4659,6 +4697,13 @@
             "title": "Callsreserved",
             "default": 0
           },
+          "planCallsReserved": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Plancallsreserved"
+          },
           "deadlineAt": {
             "anyOf": [
               {
@@ -4676,7 +4721,9 @@
                 "type": "string",
                 "enum": [
                   "call_limit",
-                  "deadline"
+                  "deadline",
+                  "plan_stalled",
+                  "build_stalled"
                 ]
               },
               {
@@ -5003,7 +5050,7 @@
           "defaultModel": {
             "type": "string",
             "title": "Defaultmodel",
-            "default": "gpt-6-luna"
+            "default": "deepseek-v4.1-flash-1017"
           },
           "customStatementMaxBytes": {
             "type": "integer",
@@ -5062,7 +5109,7 @@
           "model": {
             "type": "string",
             "title": "Model",
-            "default": "gpt-6-luna"
+            "default": "deepseek-v4.1-flash-1017"
           },
           "judgeModel": {
             "anyOf": [
@@ -5854,7 +5901,7 @@
           "defaultModel": {
             "type": "string",
             "title": "Defaultmodel",
-            "default": "gpt-6-luna"
+            "default": "deepseek-v4.1-flash-1017"
           }
         },
         "additionalProperties": false,
@@ -5930,7 +5977,7 @@
           "model": {
             "type": "string",
             "title": "Model",
-            "default": "gpt-6-luna"
+            "default": "deepseek-v4.1-flash-1017"
           },
           "judgeModel": {
             "anyOf": [
@@ -6025,7 +6072,7 @@
           "model": {
             "type": "string",
             "title": "Model",
-            "default": "gpt-6-luna"
+            "default": "deepseek-v4.1-flash-1017"
           },
           "judgeModel": {
             "anyOf": [
@@ -8236,7 +8283,8 @@
             "enum": [
               "ollama",
               "openai",
-              "openrouter"
+              "openrouter",
+              "jarvislabs"
             ],
             "title": "Provider",
             "default": "ollama"
@@ -8273,6 +8321,11 @@
               }
             ],
             "title": "Unavailablereason"
+          },
+          "hiddenFromPicker": {
+            "type": "boolean",
+            "title": "Hiddenfrompicker",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -8302,7 +8355,8 @@
             "enum": [
               "ollama",
               "openai",
-              "openrouter"
+              "openrouter",
+              "jarvislabs"
             ],
             "title": "Provider"
           },
@@ -8338,6 +8392,11 @@
               }
             ],
             "title": "Compatibilitynote"
+          },
+          "hiddenFromPicker": {
+            "type": "boolean",
+            "title": "Hiddenfrompicker",
+            "default": false
           }
         },
         "additionalProperties": false,

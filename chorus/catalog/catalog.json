@@ -1556,12 +1556,14 @@
     {
       "id": "qwen3.5:0.8b-mlx",
       "label": "Qwen 3.5 0.8B MLX",
-      "provider": "ollama"
+      "provider": "ollama",
+      "hiddenFromPicker": true
     },
     {
       "id": "qwen3.5:4b-mlx",
       "label": "Qwen 3.5 4B MLX",
-      "provider": "ollama"
+      "provider": "ollama",
+      "hiddenFromPicker": true
     },
     {
       "id": "gpt-6-luna",
@@ -1579,9 +1581,9 @@
       "provider": "openai"
     },
     {
-      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "id": "deepseek-v4.1-flash-1017",
       "label": "DeepSeek V4.1 Flash 1017",
-      "provider": "openrouter"
+      "provider": "jarvislabs"
     },
     {
       "id": "minimax/minimax-m3.1-flash",
@@ -1589,9 +1591,9 @@
       "provider": "openrouter"
     },
     {
-      "id": "z-ai/glm-5.3-flash",
+      "id": "glm-5.3-flash",
       "label": "GLM 5.3 Flash",
-      "provider": "openrouter"
+      "provider": "jarvislabs"
     }
   ],
   "defaultModel": "qwen3.5:4b-mlx",

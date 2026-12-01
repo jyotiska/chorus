@@ -10,10 +10,12 @@ from chorus.services.errors import ChorusError
 
 VERSION = "+acceptance-v1"
 TYPEFORM_VERSION = "+acceptance-v2"
+LINEAR_VERSION = "+acceptance-v3"
 INBOX = "todoist_inbox_create"
 NOTION = "notion_page_create"
 STARTUP = "app_services_start"
 TYPEFORM = "typeform_response_roundtrip"
+LINEAR = "linear_issue_status"
 WORKSHOP = "workshop_earliest_finish"
 # The original workshop brief and its saved three-agent and solo role variants.
 WORKSHOP_BRIEFS = {
@@ -30,7 +32,7 @@ SESSIONS = ("Intro", "Demo", "Clinic", "Q&A")
 
 
 def saved_version(engine_version: str) -> str:
-    return next((version for version in (TYPEFORM_VERSION, VERSION) if engine_version.endswith(version)), "")
+    return next((version for version in (LINEAR_VERSION, TYPEFORM_VERSION, VERSION) if engine_version.endswith(version)), "")
 
 
 def without_version(engine_version: str) -> str:
@@ -38,12 +40,16 @@ def without_version(engine_version: str) -> str:
 
 
 def version_for(problem: Problem) -> str:
+    if problem.id == "linear":
+        return LINEAR_VERSION
     if problem.id == "typeform":
         return TYPEFORM_VERSION
     return VERSION if check_id(problem, VERSION) else ""
 
 
 def check_id(problem: Problem, version: str = VERSION):
+    if version == LINEAR_VERSION:
+        return LINEAR if problem.id == "linear" else None
     if version == TYPEFORM_VERSION:
         return TYPEFORM if problem.id == "typeform" else None
     if version != VERSION:

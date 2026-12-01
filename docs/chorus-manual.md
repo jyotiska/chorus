@@ -95,9 +95,12 @@ The first check targets a source engine. The second targets the web proxy and wo
 
 | Provider group | Engine configuration | Model identifiers in this checkout |
 | --- | --- | --- |
-| OpenAI | `CHORUS_API_KEY` | `gpt-6-luna`, the default |
-| OpenRouter | `OPENROUTER_API_KEY` | `deepseek/deepseek-v4.1-flash-1017`, `minimax/minimax-m3.1-flash`, `z-ai/glm-5.3-flash` |
+| Jarvis Labs | `JARVISLABS_API_KEY` | `deepseek-v4.1-flash-1017` (the default), `glm-5.3-flash` |
+| OpenAI | `CHORUS_API_KEY` | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` |
+| OpenRouter | `OPENROUTER_API_KEY` | `minimax/minimax-m3.1-flash` |
 | Ollama | `OLLAMA_HOST` and an installed catalog model | `qwen3.5:0.8b-mlx`, `qwen3.5:4b-mlx` |
+
+Saved runs that reference `deepseek/deepseek-v4.1-flash-1017` or `z-ai/glm-5.3-flash` use Jarvis Labs for subsequent calls. Historical OpenRouter call records retain their original provider and rate snapshots. New runs use the model IDs in the table. Chorus sends GLM requests with `chat_template_kwargs.reasoning_effort` set to `low`.
 
 Use the catalog to see what your installation exposes. Cloud availability in the catalog indicates configured credentials. Authentication, quota and service failures can still occur on dispatch. Ollama availability depends on reaching its model list and finding the exact model ID. In Compose, configure `CHORUS_DOCKER_OLLAMA_HOST` for the URL reachable from inside the app container. The default is `http://host.docker.internal:11434`. On Linux, the Ollama listener and firewall must allow the local Docker bridge to reach it. The engine honors the selected model and provider. [Catalog data](../chorus/harness/catalog.json) · [Provider router](../chorus/llm/providers.py)
 
@@ -322,7 +325,7 @@ flowchart TB
 
     Repo --> DB[("SQLite")]
     E --> Git[("Local Git and worktrees")]
-    Meter --> Providers["OpenAI, OpenRouter, Ollama"]
+    Meter --> Providers["OpenAI, OpenRouter, Jarvis Labs, Ollama"]
     E --> Verifier["DeepSWE Pier and Docker verifier"]
     Runtime -->|"Private Unix socket"| Control["Compose preview controller"]
     Control --> Workspace["Disposable preview workspace"]
@@ -454,7 +457,7 @@ When workers finish, hit their caps, or the observer stops solving, the service 
 
 ### 7.6 Model routing, context limits, and cost
 
-`ProviderRouter` resolves a configured model ID to one transport. The OpenAI adapter targets Responses, the OpenRouter adapter targets chat completions, and the Ollama adapter targets local chat. The adapters normalize messages, tools, usage and failures for the harness. The harness translates tool exchanges into structured text for the local path and parses the reply back into tool requests. Injecting a model call into the app factory allows deterministic tests behind the same execution boundary. [Provider router](../chorus/llm/providers.py) · [OpenAI transport](../chorus/llm/openai.py) · [OpenRouter transport](../chorus/llm/openrouter.py) · [Ollama transport](../chorus/llm/transport.py)
+`ProviderRouter` resolves a configured model ID to one transport. The OpenAI adapter targets Responses, the OpenRouter and Jarvis Labs adapters target Chat Completions, and the Ollama adapter targets local chat. The adapters normalize messages, tools, usage and failures for the harness. The harness translates tool exchanges into structured text for the local path and parses the reply back into tool requests. Injecting a model call into the app factory allows deterministic tests behind the same execution boundary. [Provider router](../chorus/llm/providers.py) · [OpenAI transport](../chorus/llm/openai.py) · [OpenRouter transport](../chorus/llm/openrouter.py) · [Ollama transport](../chorus/llm/transport.py)
 
 `Meter.invoke()` gates work through local or cloud semaphores, checks the current generation, estimates or checks context budget, persists request metadata and the sent payload, awaits the provider outside a database transaction, and records the outcome and available usage. Experiment outputs also require the original phase and generation. DeepSWE reserves shared calls and inserts their ledger entries together at admission. An admitted call can finish under the deadline while the shared limit prevents further admissions. Team generation has a setup ledger before a session exists. [Meter and local adaptation](../chorus/harness/accounting.py) · [DeepSWE admission](../chorus/harness/experiment.py) · [Setup ledger](../chorus/harness/experiment_team.py)
 
@@ -831,6 +834,7 @@ Source runtime settings come from the environment or the checkout's `.env`. Comp
 | `CHORUS_EXPERIMENT_SCAFFOLD` | Bundled frontend/backend starters | Engine |
 | `CHORUS_API_KEY` | OpenAI credential | Engine |
 | `OPENROUTER_API_KEY` | OpenRouter credential | Engine |
+| `JARVISLABS_API_KEY` | Jarvis Labs Token Factory credential | Engine |
 | `OLLAMA_HOST` | Source `http://localhost:11434` | Engine |
 | `CHORUS_DOCKER_OLLAMA_HOST` | `http://host.docker.internal:11434` | Compose |
 | `CHORUS_CLOUD_CONCURRENCY` | 4 simultaneous cloud requests | Harness |
@@ -856,7 +860,7 @@ Compose also supplies internal controller settings for the workspace image, runt
 A rate override is keyed by `<route>:<model>`. Amounts are USD per million tokens. Replace illustrative amounts and metadata with the rate basis for your study.
 
 ```dotenv
-CHORUS_RATES_JSON='{"openrouter:deepseek/deepseek-v4.1-flash-1017":{"input":1,"output":2,"cached":0.1,"cacheWrite":1.25,"effectiveDate":"2026-11-02","source":"example rates only"}}'
+CHORUS_RATES_JSON='{"openrouter:minimax/minimax-m3.1-flash":{"input":1,"output":2,"cached":0.1,"cacheWrite":1.25,"effectiveDate":"2026-11-02","source":"example rates only"}}'
 ```
 
 ### Data locations and backups

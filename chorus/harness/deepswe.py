@@ -19,17 +19,22 @@ import tempfile
 import tomllib
 
 from chorus.harness.experiment_git import _git
-from chorus.harness.models import DeepSWEResult, DeepSWETask
+from chorus.harness.models import DeepSWEFailureDiagnostic, DeepSWEResult, DeepSWETask
 from chorus.services.errors import ChorusError
 
 TASK_ID = "ts-pattern-match-each"
 TASK_TITLE = "TypeScript pattern matching with .each"
 TASK_DIR = f"tasks/{TASK_ID}"
 PIER_VERSION = "0.3.1"
-TEAM_VERSION = "deepswe-v5"
-TEAM_PROMPT = "deepswe-v5-submission"
-ENGINE_VERSION = "deepswe-v5-fixed-team"
-PROMPT_VERSION = "deepswe-v5-fixed-team-submission"
+LEGACY_TEAM_VERSION = "deepswe-v5"
+LEGACY_ENGINE_VERSION = "deepswe-v5-fixed-team"
+BUILD_RECOVERY_VERSIONS = ("deepswe-v6", "deepswe-v6-fixed-team")
+TEAM_VERSION = "deepswe-v7"
+TEAM_PROMPT = "deepswe-v7-plan-recovery-and-safe-publication"
+ENGINE_VERSION = "deepswe-v7-fixed-team"
+PROMPT_VERSION = "deepswe-v7-fixed-team-plan-recovery-and-safe-publication"
+PLAN_CALL_LIMIT = 64
+PLAN_REPEAT_LIMIT = 12
 CALL_LIMIT = 120
 SOLVING_SECONDS = 30 * 60
 VERIFY_SECONDS = 30 * 60
@@ -374,27 +379,57 @@ def read_result(job, *, replay=None):
                    if type(values.get(key)) is int and values[key] >= 0}
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
         pass
-    return DeepSWEResult(reward=int(reward), compilationFailure=compilation_failure(verifier) if reward == 0 else None,
-                         **summary)
+    compilation = compilation_failure(verifier) if reward == 0 else None
+    diagnostic = failure_diagnostic(verifier, compilation=bool(compilation), has_failures=summary.get("failed", 0) > 0) if reward == 0 else None
+    return DeepSWEResult(reward=int(reward), compilationFailure=compilation, failureDiagnostic=diagnostic, **summary)
+
+
+def verifier_output(verifier, filename):
+    path = verifier / filename
+    if path.is_symlink() or not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as stream:
+            first = stream.read(128 * 1024)
+            if len(first) == 128 * 1024:
+                stream.seek(max(len(first), path.stat().st_size - 128 * 1024))
+                first += b"\n" + stream.read(128 * 1024)
+    except OSError:
+        return ""
+    return re.sub(r"\x1b\[[0-9;]*m", "", first.decode("utf-8", errors="replace"))
+
+
+def failure_diagnostic(verifier, *, compilation, has_failures):
+    # Publish only fixed labels. Logs can contain hidden test names, source and values.
+    if compilation:
+        return DeepSWEFailureDiagnostic(phase="compilation", category="TypeScript compilation error")
+    log = "\n".join(verifier_output(verifier, filename) for filename in ("test-stdout.txt", "test-stderr.txt"))
+    if re.search(r"\b(?:ERROR collecting|errors? during collection)\b", log, re.IGNORECASE):
+        category = "Python import error" if re.search(r"\b(?:ModuleNotFoundError|ImportError)\b", log) else "Python collection error"
+        return DeepSWEFailureDiagnostic(phase="collection", category=category)
+    rules = (
+        ("startup", "Node module load error", r"\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|(?m:^Error: Cannot find module\b)"),
+        ("startup", "JavaScript syntax error", r"(?m:^SyntaxError: (?:Unexpected|Cannot use import|Invalid|missing)\b)"),
+        ("startup", "Test runner startup error", r"(?im)^.*(?:Test suite failed to run|error while loading conftest|command not found)\b"),
+        ("execution", "Failing assertion", r"(?im)^[ \t]*(?:(?:E[ \t]+)?AssertionError\b|assertion failed\b|Expected:)"),
+    )
+    for phase, category, pattern in rules:
+        if re.search(pattern, log):
+            return DeepSWEFailureDiagnostic(phase=phase, category=category)
+    if has_failures:
+        return DeepSWEFailureDiagnostic(phase="execution", category="Test failures")
+    return None
 
 
 def compilation_failure(verifier):
-    path = verifier / "test-stdout.txt"
-    if path.is_symlink() or not path.is_file():
-        return None
-    try:
-        with path.open("rb") as stream:
-            log = stream.read(256 * 1024).decode("utf-8", errors="replace")
-    except OSError:
-        return None
-    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    log = verifier_output(verifier, "test-stdout.txt")
     for suite in re.split(r"(?m)^FAIL\s+", log)[1:]:
         report = suite.partition("Test Suites:")[0]
         if "Test suite failed to run" not in report:
             continue
-        errors = [line.strip()[:350] for line in report.splitlines() if re.search(r"\berror TS\d+:", line)]
+        errors = list(dict.fromkeys(re.findall(r"\berror (TS\d{1,6}):", report)))
         if errors:
-            return f"{report.splitlines()[0][:150]} could not run because TypeScript compilation failed.\n" + "\n".join(errors[:4])
+            return "A suite could not run because TypeScript compilation failed (" + ", ".join(errors[:4]) + ")."
     return None
 
 

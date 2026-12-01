@@ -105,6 +105,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 if sys.argv[1:] == ['--version']:
     print('v24.0.0')
     sys.exit(0)
+assert 'JARVISLABS_API_KEY' not in os.environ
 if os.environ.get('TEST_STARTUP_FAILURE') == '1':
     sys.exit(9)
 class Handler(BaseHTTPRequestHandler):
@@ -128,7 +129,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[-1])), Handler).serve_forever()
     env = {
         **os.environ, "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
         "CHORUS_DB": str(tmp_path / "sessions.sqlite3"),
-        "CHORUS_API_KEY": "", "OPENROUTER_API_KEY": "",
+        "CHORUS_API_KEY": "", "OPENROUTER_API_KEY": "", "JARVISLABS_API_KEY": "test-jarvislabs-secret",
         "TEST_STARTUP_FAILURE": "1" if ending == "startup_failure" else "0",
     }
     log_path = tmp_path / "launcher.log"

@@ -225,7 +225,7 @@ def launch_application(*, api_port: int, web_port: int, browser: bool, productio
         wait_ready(f"{api_url}/health", children, listener=listener)
         print(f"Starting Chorus interface at {web_url}", flush=True)
         web_env = {key: value for key, value in os.environ.items()
-                   if key not in {"CHORUS_API_KEY", "OPENROUTER_API_KEY"}}
+                   if key not in {"CHORUS_API_KEY", "OPENROUTER_API_KEY", "JARVISLABS_API_KEY"}}
         children.append(("Chorus interface", subprocess.Popen(
             [node, str(next_cli), "start" if production else "dev", "--hostname", web_host, "--port", str(web_port)],
             cwd=web, env={**web_env, "CHORUS_API_URL": api_url}, start_new_session=True,

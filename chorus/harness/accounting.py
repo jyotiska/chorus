@@ -10,7 +10,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from chorus.harness.models import ExperimentUsageReport, Record, Usage, UsageReport
 from chorus.llm.caching import CACHE_SCOPE
+from chorus.llm.jarvislabs import GLM_REASONING_EFFORT, JarvisLabsTransport
+from chorus.llm.model_ids import DEEPSEEK_FLASH, GLM_FLASH, JARVISLABS_MODEL_ALIASES, LEGACY_GLM_FLASH, find_model
 from chorus.llm.openai import GPT6_REASONING_EFFORT, OpenAIHTTPError, assert_gpt6_budget, gpt6_input_estimate
+from chorus.llm.openrouter import REASONING_ALLOWANCE
 from chorus.llm.transport import assert_budget, tool_input_format
 from chorus.llm.usage import count
 from chorus.storage import now
@@ -25,11 +28,26 @@ OPENAI_RATES = {
     "gpt-6.2-sol": {"input": 2.00, "output": 10.00, "cached": .10, "cacheWrite": 2.50, "effectiveDate": "2026-11-25",
                     "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol", "tier": "standard"},
 }
+JARVISLABS_RATES = {
+    DEEPSEEK_FLASH: {
+        "input": .07, "output": .49, "cached": .003, "cacheWrite": .07,
+        "effectiveDate": "2026-11-28", "tier": "standard",
+        "source": "https://jarvislabs.ai/products/token-factory/deepseek-v4.1-flash-1017",
+    },
+    GLM_FLASH: {
+        "input": .075, "output": .25, "cached": .015, "cacheWrite": .075,
+        "effectiveDate": "2026-11-30", "tier": "standard",
+        "source": "https://jarvislabs.ai/products/token-factory/glm-5.3-flash",
+    },
+}
+DEFAULT_RATES = {"openai": OPENAI_RATES, "jarvislabs": JARVISLABS_RATES}
 
 
 def rates(route, model):
     configured = json.loads(os.getenv("CHORUS_RATES_JSON", "{}"))
-    value = configured.get(route + ":" + model, OPENAI_RATES.get(model) if route == "openai" else None)
+    if route == "jarvislabs":
+        model = JARVISLABS_MODEL_ALIASES.get(model, model)
+    value = configured.get(route + ":" + model, DEFAULT_RATES.get(route, {}).get(model))
     if value is not None:
         for key in ("input", "output", "cached", "cacheWrite"):
             if type(value.get(key)) not in (int, float) or not math.isfinite(value[key]) or value[key] < 0:
@@ -94,6 +112,8 @@ def call_data(rid, phase, model, route, prompt_version):
     data["cacheMode"] = os.getenv("CHORUS_OPENAI_CACHE_MODE", "implicit") if route == "openai" else None
     if route == "openai" and model in GPT6_REASONING_EFFORT:
         data["reasoningEffort"] = GPT6_REASONING_EFFORT[model]
+    elif route == "jarvislabs" and model in (GLM_FLASH, LEGACY_GLM_FLASH):
+        data["reasoningEffort"] = GLM_REASONING_EFFORT
     return data
 
 
@@ -130,7 +150,7 @@ class Meter:
         self.closed = False
 
     def route(self, model):
-        info = next((m for m in self.call.catalog.models if m.id == model), None) if hasattr(self.call, "catalog") else None
+        info = find_model(self.call.catalog.models, model) if hasattr(self.call, "catalog") else None
         return info.provider if info else "unknown"
 
     def request_input(self, route, messages, tools, phase):
@@ -141,8 +161,12 @@ class Meter:
         return messages, tool_input_format(tools) if tools else None
 
     @staticmethod
-    def reserved_output(route, output):
-        return output + (2048 if route == "openrouter" else 0)
+    def reserved_output(route, model, output):
+        if route == "openrouter":
+            return output + REASONING_ALLOWANCE
+        if route == "jarvislabs":
+            return output + JarvisLabsTransport.reasoning_allowance(model)
+        return output
 
     async def invoke(self, sid, actor, generation, messages, *, phase="agent", tools=None, output=2400, model=None, admit=None,
                      prompt_version=None):
@@ -184,7 +208,7 @@ class Meter:
                 if route == "openai" and model in GPT6_REASONING_EFFORT:
                     assert_gpt6_budget(gpt6_input_estimate(sent, schema), output)
                 else:
-                    assert_budget(sent, self.reserved_output(route, output), format=schema)
+                    assert_budget(sent, self.reserved_output(route, model, output), format=schema)
                 if admit is not None:
                     started = time.monotonic()
                     data.update(startedAt=now(), outcome="running")

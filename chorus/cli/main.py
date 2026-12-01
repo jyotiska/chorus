@@ -163,7 +163,15 @@ def run(scenario: str, participants: str = typer.Option(..., "--participants", h
 
 
 @app.command("run")
-def harness_run(problem: str, participants: str = typer.Option("", "--participants", help="Comma-separated IDs; defaults to this problem's relevant five."), model: str = "gpt-6-luna", turns_per_agent: int = typer.Option(10, "--turns-per-agent", min=1, max=100), judge: bool = True, adversaries: str = "", turns: int | None = typer.Option(None, "--turns", hidden=True)) -> None:
+def harness_run(
+    problem: str,
+    participants: str = typer.Option("", "--participants", help="Comma-separated IDs; defaults to this problem's relevant five."),
+    model: str | None = typer.Option(None, "--model", help="Defaults to the Chorus server's configured model."),
+    turns_per_agent: int = typer.Option(10, "--turns-per-agent", min=1, max=100),
+    judge: bool = True,
+    adversaries: str = "",
+    turns: int | None = typer.Option(None, "--turns", hidden=True),
+) -> None:
     """Run independent agents with a per-agent turn cap and a final judge."""
     if turns is not None:
         raise typer.BadParameter("Use --turns-per-agent. A global --turns cap is not supported by the new engine.")
@@ -171,7 +179,14 @@ def harness_run(problem: str, participants: str = typer.Option("", "--participan
     selected = next((p for p in catalog["problems"] if p["id"] == problem), None)
     if selected is None:
         raise typer.BadParameter("Choose a problem from chorus catalog --kind scenarios.")
-    config = HarnessConfig(problemId=problem, participantIds=[p.strip() for p in participants.split(",")] if participants else selected["participantIds"], model=model, maxTurnsPerAgent=turns_per_agent, judgeEnabled=judge, adversaryIds=[p.strip() for p in adversaries.split(",")] if adversaries else [])
+    config = HarnessConfig(
+        problemId=problem,
+        participantIds=[p.strip() for p in participants.split(",")] if participants else selected["participantIds"],
+        model=catalog["defaultModel"] if model is None else model,
+        maxTurnsPerAgent=turns_per_agent,
+        judgeEnabled=judge,
+        adversaryIds=[p.strip() for p in adversaries.split(",")] if adversaries else [],
+    )
     snapshot = harness_request("POST", "/sessions", config.model_dump())
     sid, cursor = snapshot["id"], 0
     console.print(f"Session: {sid} · {len(config.participantIds)} agents · {turns_per_agent} turns per agent")

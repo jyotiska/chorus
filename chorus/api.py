@@ -40,6 +40,7 @@ def create_app(database: str | None = None, call: ModelCall | None = None, *, pa
         app.state.harness.experiments.notion_smoke = app.state.runtime.notion_smoke
         app.state.harness.experiments.startup_smoke = app.state.runtime.startup_smoke
         app.state.harness.experiments.typeform_smoke = app.state.runtime.typeform_smoke
+        app.state.harness.experiments.linear_smoke = app.state.runtime.linear_smoke
         try:
             yield
         finally:

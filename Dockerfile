@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=web-deps /app/web/node_modules/playwright-core /opt/chorus/node_modules/playwright-core
 COPY chorus/runtime/smoke-browser.mjs chorus/runtime/inbox-smoke.mjs \
-     chorus/runtime/notion-smoke.mjs chorus/runtime/typeform-smoke.mjs /opt/chorus/
+     chorus/runtime/notion-smoke.mjs chorus/runtime/typeform-smoke.mjs chorus/runtime/linear-smoke.mjs /opt/chorus/
 COPY --chmod=0755 chorus/runtime/smoke-chromium.py /opt/chorus/smoke-chromium
 USER 1000:1000
 
