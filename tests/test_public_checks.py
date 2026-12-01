@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import io
+import os
 from pathlib import Path
 import re
 import tarfile
@@ -282,3 +283,73 @@ async def test_runner_uses_fixed_offline_container_and_removes_it(check_profile,
     assert observed[1][1] == b"archive"
     assert observed[2][0][-2:] == ("pytest", "-q")
     assert observed[-1][0][:2] == ("rm", "-f")
+
+
+async def test_custom_deliverable_reopens_after_failed_check_and_finishes_on_checked_revision(store, check_profile, monkeypatch):
+    monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 2)
+    configuration = Path(os.environ["CHORUS_PUBLIC_CHECK_PROFILE"])
+    configuration.write_text(configuration.read_text().replace("maxRuns = 2", "maxRuns = 2\nfeedbackOnMerge = true"))
+    profile = public_checks.configured_profile()
+    executed = []
+    feedback = []
+
+    async def run_public(settings, check, archive):
+        assert settings == profile.profile and check.id == "unit"
+        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+            content = files.extractfile("deliverables/status.md").read()
+        executed.append(content)
+        ready = b"Approved" in content
+        return checks.CheckResult("passed" if ready else "failed", "Approval is required.", 0 if ready else 1)
+
+    async def provider(model, messages, **options):
+        phase = options["phase"]
+        if phase == "plan":
+            return result(tool("deliverable_plan_set", revision=0, reason="Declare the output.",
+                               outputs=[{"kind": "file", "path": "deliverables/status.md", "format": "markdown",
+                                         "formatSource": "explicit", "description": "Approval status", "required": True, "primary": True}],
+                               acceptanceCriteria=["The status explicitly says Approved."], assumptions=[]),
+                          tool("plan_complete"))
+        if phase == "judge":
+            return result(content="No judge report needed for this lifecycle fixture.")
+        previous = prior_tools(messages)
+        if feedback and feedback[-1]["status"] == "passed":
+            names = {item["function"]["name"] for item in options["tools"]}
+            if "spec_read" in names:
+                return result(tool("spec_read"))
+            handoff = next(item["content"] for item in messages if "Build recovery:" in item["content"])
+            assert "approved checks passed on current main" in handoff
+            assert "Approved checks on current main" in handoff
+            assert {"agent_finish", "spec_edit"} <= names and "workspace_list" not in names
+            return result(tool("agent_finish", reason="Published and verified the status.", remaining=[]))
+        revisit = any("Approved checks unit failed on merged revision" in item["content"] for item in messages)
+        if previous and previous[-1].get("status") == "merged":
+            feedback.extend(previous[-1]["publicChecks"])
+            if feedback[-1]["status"] == "passed":
+                return result(tool("spec_read"))
+            return result(tool("agent_finish", reason="Published status.", remaining=[]))
+        if previous and previous[-1].get("status") == "open":
+            return result(tool("pr_merge", id=previous[-1]["id"]))
+        label = "Approved" if revisit else "Draft"
+        return result(tool("workspace_write", path="deliverables/status.md", content=f"# Status\n\n{label}\n"),
+                      tool("git_commit", message=f"Publish {label.lower()} status"),
+                      tool("pr_open", description="Publish the status document.", tasks=[]))
+
+    monkeypatch.setattr(public_checks, "run_check", run_public)
+    service = HarnessService(store, provider)
+    try:
+        state = service.experiments.create(ExperimentConfig(
+            problemId="other", customStatement="Write a Markdown status document that explicitly says Approved.",
+            participantIds=["general-agent"], publicChecks=profile.digest,
+        ))
+        command(service, state.id, "start")
+        await asyncio.wait_for(service.experiments.tasks[state.id], 20)
+        final = service.repo.get(state.id)
+        assert final.experiment.frozen is not None, final.workers
+        assert executed == [b"# Status\n\nDraft\n", b"# Status\n\nApproved\n"]
+        assert [result["status"] for result in feedback] == ["failed", "passed"]
+        assert feedback[0]["commit"] != final.experiment.frozen.mainCommit == feedback[1]["commit"]
+        assert final.experiment.frozen.publicChecks[0].status == "passed"
+        assert final.experiment.frozen.repositoryIntegration.worktrees[0].aheadOfMainCount == 0
+        assert service.repo.record(state.id, "public-check-revisit").data["checks"] == ["unit"]
+    finally:
+        await service.close()

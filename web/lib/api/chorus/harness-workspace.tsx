@@ -1331,6 +1331,10 @@ function AgentTasks({ snapshot, agent }: { snapshot: HarnessSnapshot; agent: Per
         <div><dt>Calls this planning attempt</dt><dd>{number(worker.planningStop.calls)}</dd></div>
         <div><dt>Last new planning evidence</dt><dd><Timestamp value={worker.planningStop.lastProgressAt} /></dd></div>
       </>}
+      {worker.buildRecovery && !worker.buildStop && <>
+        <div><dt>Build recovery deadline</dt><dd><Timestamp value={worker.buildRecovery.deadlineAt} /></dd></div>
+        <div><dt>Last Build progress</dt><dd><Timestamp value={worker.buildRecovery.lastProgressAt} /></dd></div>
+      </>}
       {worker.buildStop && <>
         <div><dt>Calls this Build attempt</dt><dd>{number(worker.buildStop.calls)}</dd></div>
         <div><dt>Recovery calls</dt><dd>{number(worker.buildStop.recoveryCalls)}</dd></div>
@@ -1631,6 +1635,25 @@ const acceptanceLabels = {
   workshop_earliest_finish: "Workshop earliest finish",
 } as const;
 
+function FrozenPublication({ snapshot }: { snapshot: HarnessSnapshot }) {
+  const integration = snapshot.experiment?.frozen?.repositoryIntegration;
+  if (!integration) return null;
+  const agentNames = new Map(snapshot.agents.map((agent) => [agent.id, agent.name]));
+  return <section className={styles.resultsSummary} aria-label="Publication at freeze">
+    <h3>Publication at freeze</h3>
+    <ul>{integration.worktrees.map((worker) => {
+      const dirty = worker.changes && worker.changes.trackedChangeCount + worker.changes.untrackedFileCount;
+      const committed = worker.aheadOfMainCount;
+      return <li key={worker.agentId}>
+        {agentNames.get(worker.agentId) ?? worker.agentId}
+        {committed === null ? " · Branch status unavailable" : committed > 0 ? ` · ${committed} unpublished commits` : " · Branch tip is in main"}
+        {dirty === null ? " · Worktree status unavailable" : dirty > 0 ? ` · ${dirty} uncommitted files` : " · Clean worktree"}
+        {worker.syncPending && " · Sync pending"}
+      </li>;
+    })}</ul>
+  </section>;
+}
+
 function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
   const experiment = snapshot.experiment!;
   const report = experiment.report;
@@ -1660,6 +1683,12 @@ function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
         <section className={styles.resultsSummary} aria-labelledby="experiment-judge-summary">
           <h3 id="experiment-judge-summary">Judge summary</h3>
           <p>{report.summary}</p>
+          {experiment.judgeEvidenceRepair && (
+            <p className={styles.resultsNote}>
+              Chorus removed {number(experiment.judgeEvidenceRepair.removedCitations)} unresolved citations.
+              {" "}{number(experiment.judgeEvidenceRepair.unassessedScores)} scores were marked not assessable.
+            </p>
+          )}
         </section>
       )}
       {pending && <p className={styles.resultsNote} role="status">{pending}</p>}
@@ -1672,6 +1701,7 @@ function ExperimentResults({ snapshot }: { snapshot: HarnessSnapshot }) {
           {report && (custom ? " · Deliverables and records review" : " · Code and records review")}
         </p>
       )}
+      <FrozenPublication snapshot={snapshot} />
       {experiment.frozen && experiment.publicCheckProfile && <PublicChecksPanel snapshot={snapshot} />}
       {buildCheck && (
         <section className={styles.resultsSection} aria-labelledby="experiment-build-check">
@@ -1785,11 +1815,12 @@ function DeepSWEResults({ snapshot }: { snapshot: HarnessSnapshot }) {
           : `Solving ended at the ${run.stopReason === "call_limit" ? "model-call limit" : "deadline"}.`
       }</p>}
       {run.condition && <details><summary>{run.condition.name} · Run settings</summary>
-        <p>{run.callLimit} shared calls · {run.solvingSeconds} seconds</p>
+        <p>{run.callLimit === null ? "No shared model-call ceiling" : `${run.callLimit} shared calls`} · {run.solvingSeconds} seconds</p>
         <ul>{run.condition.slots.map((slot, index) => <li key={index}>
           {snapshot.agents[index].name} · {slot.guidance === "neutral" ? "Neutral" : slot.guidance === "role" ? "Role only" : "Full profile"} · {slot.model ?? snapshot.config.model}
         </li>)}</ul>
       </details>}
+      <FrozenPublication snapshot={snapshot} />
       {experiment.frozen && experiment.publicCheckProfile && <PublicChecksPanel snapshot={snapshot} />}
       {result && <section className={styles.resultsSummary} aria-label="Verifier tests">
         <h3>Verifier tests</h3>

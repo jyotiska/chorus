@@ -98,8 +98,11 @@ async def list_campaigns(request: Request):
 
 
 @router.get("/deepswe/campaigns/{cid}", response_model=DeepSWECampaign)
-async def campaign_report(request: Request, cid: str):
-    return service(request).campaigns.report(cid)
+async def campaign_report(request: Request, cid: str, response: Response, download: bool = False):
+    report = service(request).campaigns.report(cid)
+    if download:
+        response.headers["Content-Disposition"] = f'attachment; filename="{report.id}.json"'
+    return report
 
 
 @router.get("/deepswe/campaigns/{cid}/comparison", response_model=DeepSWEComparison)

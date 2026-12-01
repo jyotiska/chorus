@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from chorus.harness import acceptance, app_coordination
-from chorus.harness.experiment import APPLICATION_JUDGE_PROMPT_VERSION, JUDGE_CALL_LIMIT, event
+from chorus.harness.experiment import APPLICATION_JUDGE_PROMPT_VERSION, JUDGE_CALL_LIMIT, JUDGE_CITATION_VERSION, event
 from chorus.harness.models import ExperimentConfig
 from chorus.harness.service import HarnessService
 from tests.test_experiment import command, prior_tools, result, tool, wait_until
@@ -49,7 +49,12 @@ async def test_luna_uses_final_reserved_call_for_non_citation_validation(store, 
     svc = HarnessService(store, provider)
     try:
         run = svc.experiments.create(ExperimentConfig(problemId="todoist", participantIds=[ACTOR], model=MODEL))
-        svc.repo.change(run.id, lambda state: setattr(state, "status", "running"))
+        def legacy_judge(state):
+            state.status = "running"
+            state.engineVersion = state.engineVersion.replace(JUDGE_CITATION_VERSION, "")
+            state.promptVersion = state.promptVersion.replace(JUDGE_CITATION_VERSION, "")
+
+        svc.repo.change(run.id, legacy_judge)
         svc.experiments.freeze(run.id, run.generation)
         await svc.experiments.judge(run.id, run.generation)
 
@@ -133,6 +138,8 @@ async def test_application_judge_keeps_planning_evidence_after_long_inspection_a
             state.experiment.phase = "build"
             state.engineVersion = acceptance.without_version(state.engineVersion).removesuffix(app_coordination.VERSION)
             state.promptVersion = acceptance.without_version(state.promptVersion).removesuffix(app_coordination.VERSION)
+            state.engineVersion = state.engineVersion.replace(JUDGE_CITATION_VERSION, "")
+            state.promptVersion = state.promptVersion.replace(JUDGE_CITATION_VERSION, "")
             for worker in state.workers:
                 worker.state = "failed"
 
@@ -158,5 +165,98 @@ async def test_application_judge_keeps_planning_evidence_after_long_inspection_a
         assert final.experiment.frozen == frozen
         assert final.experiment.report.agents[1].criteria[0].evidenceIds == [spec.id, response.id, plan[1].id]
         assert calls == [calls[0]] * (JUDGE_CALL_LIMIT + 1)
+    finally:
+        await svc.close()
+
+
+async def test_custom_judge_stops_repeat_inspection_and_rewrites_invalid_citations(store):
+    commit = event("commit", ACTOR, {"subject": "Save operator guide"})
+    private = event("summary", ACTOR, {"decision": "PRIVATE-REFLECTION"})
+    calls = []
+
+    async def provider(model, messages, **options):
+        inventory = json.loads(messages[2]["content"])["frozenEvidenceInventory"]
+        assert inventory["workers"][ACTOR]["commit"] == f"commit:{commit.sequence}"
+        assert "PRIVATE-REFLECTION" not in messages[2]["content"]
+        calls.append(options)
+        if len(calls) <= 3:
+            assert options["tools"]
+            return result(tool("evidence_read", kind="commit", after=0, limit=10))
+        if len(calls) != 5:
+            assert [item["function"]["name"] for item in options["tools"]] == ["submit_judge_report"]
+        else:
+            assert "tools" not in options
+        draft = json.loads(report())
+        draft["agents"][0]["criteria"][1] = {
+            "score": 3, "explanation": "Committed a guide.", "evidenceIds": [
+                inventory["workers"][ACTOR]["commit"] if len(calls) == 6 else "commit:invented",
+            ],
+        }
+        if len(calls) == 5:
+            assert "JSON array" in messages[-1]["content"]
+            return result(content='["commit:still-invalid"]')
+        if len(calls) == 6:
+            assert "complete corrected JSON report" in messages[-1]["content"]
+            return result(tool("submit_judge_report", **draft))
+        return result(content=json.dumps(draft))
+
+    provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=MODEL, provider="openai")])
+    svc = HarnessService(store, provider)
+    try:
+        run = svc.experiments.create(ExperimentConfig(
+            problemId="other", customStatement="Write an operator guide.", participantIds=[ACTOR], model=MODEL,
+        ))
+        svc.repo.change(run.id, lambda state: setattr(state, "status", "running"), records=[commit, private])
+        svc.experiments.freeze(run.id, run.generation)
+        await svc.experiments.judge(run.id, run.generation)
+        final = svc.repo.get(run.id)
+        assert len(calls) == 6
+        assert final.status == "completed", final.error
+        assert final.experiment.report.agents[0].criteria[1].evidenceIds == [commit.id]
+    finally:
+        await svc.close()
+
+
+async def test_ready_judge_report_marks_scores_with_only_invalid_citations_unassessable(store):
+    commit = event("commit", ACTOR, {"subject": "Update a guide"})
+    calls = []
+
+    def draft(alias, bad_ref):
+        payload = json.loads(report())
+        supported = {"score": 3, "explanation": "Saved the guide.", "evidenceIds": [alias, bad_ref]}
+        unsupported = {"score": 4, "explanation": "Unsupported claim.", "evidenceIds": [bad_ref]}
+        payload["application"][1] = unsupported
+        payload["agents"][0]["criteria"][1] = supported
+        payload["agents"][0]["criteria"][2] = unsupported
+        return json.dumps(payload)
+
+    async def provider(model, messages, **options):
+        anchor = json.loads(messages[2]["content"])["frozenEvidenceInventory"]["workers"][ACTOR]["commit"]
+        calls.append(options)
+        if len(calls) == 1:
+            return result(content=draft(anchor, "commit:invented"))
+        if len(calls) == 2:
+            return result(content='["commit:still-invalid"]')
+        return result(content=draft(anchor, "commit:unresolved"))
+
+    provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=MODEL, provider="openai")])
+    svc = HarnessService(store, provider)
+    try:
+        run = svc.experiments.create(ExperimentConfig(
+            problemId="other", customStatement="Write a guide.", participantIds=[ACTOR], model=MODEL,
+        ))
+        svc.repo.change(run.id, lambda state: setattr(state, "status", "running"), records=[commit])
+        svc.experiments.freeze(run.id, run.generation)
+        await svc.experiments.judge(run.id, run.generation)
+        final = svc.repo.get(run.id)
+        assert len(calls) == 3 and final.status == "completed", final.error
+        reviewed = final.experiment.report
+        assert reviewed.application[1].score == "not_assessable"
+        assert reviewed.agents[0].criteria[1].score == 3
+        assert reviewed.agents[0].criteria[1].evidenceIds == [commit.id]
+        assert reviewed.agents[0].criteria[2].score == "not_assessable"
+        recovery = final.experiment.judgeEvidenceRepair.model_dump()
+        assert recovery == {"removedCitations": 3, "unassessedScores": 2}
+        assert svc.repo.all(run.id, "assessment", "judge")[-1].data["evidenceRepair"] == recovery
     finally:
         await svc.close()

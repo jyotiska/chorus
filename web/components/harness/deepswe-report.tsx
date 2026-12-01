@@ -101,14 +101,14 @@ export function CampaignReport({ id }: { id: string }) {
       {error && <p role="alert">{error} <button onClick={() => refresh(n => n + 1)}>Refresh</button></p>}
       {report ? <>
         <h1>{report.manifest.name}</h1>
-        <p>{report.manifest.task.id} · {report.status} · {report.trials.length} planned trials · Up to {report.callCeiling} calls</p>
+        <p>{report.manifest.task.id} · {report.status} · {report.trials.length} planned trials · {report.callCeiling === null ? "No model-call ceiling" : `Up to ${report.callCeiling} calls`}</p>
         {report.error && <p role="status">{report.error}</p>}
         <div className="swe-actions">
           {report.status === "paused" && <button disabled={busy} onClick={() => void act("resume")}>Resume</button>}
           {["paused", "running"].includes(report.status) && <button disabled={busy} onClick={() => void act("cancel")}>Cancel campaign</button>}
           {["finished", "cancelled"].includes(report.status) && <button disabled={busy} onClick={() => void act("repeat")}>Repeat campaign</button>}
           <button onClick={() => refresh(n => n + 1)}>Refresh results</button>
-          <a href={`${harness.base}/deepswe/campaigns/${encodeURIComponent(id)}`} download="deepswe-results.json">Export JSON</a>
+          <a href={`${harness.base}/deepswe/campaigns/${encodeURIComponent(id)}?download=1`} download="deepswe-results.json">Export JSON</a>
         </div>
         <h2>Resolution rate</h2>
         <p>Baseline: {report.manifest.conditions[0].name}. Differences use repeats graded in both conditions.</p>

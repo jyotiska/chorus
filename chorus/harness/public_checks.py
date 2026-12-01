@@ -90,7 +90,7 @@ class PublicChecks:
         return {**record.data, "recordId": record.id, "requestedBy": record.agentId,
                 "current": record.data["commit"] == self.git.main_commit(sid)}
 
-    async def request(self, state, actor, key, check_id, commit, *, restoring=False):
+    async def request(self, state, actor, key, check_id, commit, *, restoring=False, reuse=False):
         sid, generation = state.id, state.generation
         profile = state.experiment.publicCheckProfile.profile
         command = next((item for item in profile.commands if item.id == check_id), None)
@@ -106,7 +106,14 @@ class PublicChecks:
             if (pending.commit, pending.check_id) == (commit, check_id):
                 return self.view(sid, await asyncio.shield(pending.task))
             return {"status": "busy", "message": "A public check is already running for this experiment."}
-        if len(self.history(sid)) >= profile.maxRuns:
+        history = self.history(sid)
+        if reuse:
+            prior = next((record for record in reversed(history.values())
+                          if record.data["commit"] == commit and record.data["checkId"] == check_id
+                          and record.data["status"] not in {"running", "cancelled"}), None)
+            if prior:
+                return self.view(sid, prior)
+        if len(history) >= profile.maxRuns:
             return {"status": "limit_reached", "message": "The experiment has used its public check allowance."}
         if len(self.pending) >= 2:
             return {"status": "busy", "message": "The local public check worker is at capacity."}
@@ -115,6 +122,18 @@ class PublicChecks:
         task = asyncio.create_task(self.execute(sid, generation, start, profile, command))
         self.pending[sid] = PendingCheck(commit, check_id, task)
         return self.view(sid, await asyncio.shield(task))
+
+    async def checkpoint(self, state, actor, commit):
+        """Run approved feedback on one merged revision and reuse exact matches."""
+        results = []
+        profile = state.experiment.publicCheckProfile.profile
+        for command in profile.commands:
+            key = sha256(f"build-feedback:{commit}:{command.id}".encode()).hexdigest()
+            result = await self.request(state, actor, key, command.id, commit, reuse=True)
+            results.append({"checkId": command.id, **result})
+            if result["status"] in {"stale", "cancelled", "busy", "limit_reached"}:
+                break
+        return results
 
     async def execute(self, sid, generation, start, profile, command):
         try:

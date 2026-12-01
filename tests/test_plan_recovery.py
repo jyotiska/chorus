@@ -113,6 +113,48 @@ async def test_plan_recovery_uses_current_snapshot_and_keeps_completion_gate(sto
         await svc.close()
 
 
+async def test_plan_recovery_repairs_a_rejected_heading_with_one_tool_per_response(store, monkeypatch):
+    monkeypatch.setenv("CHORUS_APP_PLAN_REPEAT_LIMIT", "1")
+    actor = "general-agent"
+    prompts = []
+
+    async def provider(model, messages, **options):
+        if options["phase"] == "build":
+            return result(tool("agent_finish", reason="Finished.", remaining=[]))
+        if options["phase"] == "judge":
+            return result(content="No report in this fixture.")
+        snapshot = next((m["content"] for m in messages if m["content"].startswith("Plan recovery.")), None)
+        if snapshot is None:
+            return result(tool("spec_read"))
+        prompts.append(snapshot)
+        current = json.loads(snapshot.splitlines()[-1])
+        if len(prompts) >= 3:
+            assert {entry["function"]["name"] for entry in options["tools"]} == {"plan_complete", "plan_blocked"}
+            assert current["specRevision"] == 1
+            if len(prompts) == 3:
+                return result(content="The specification is ready.")
+            assert "last response sent no tool call" in snapshot
+            return result(tool("plan_complete"))
+        if len(prompts) == 2:
+            reject = current["rejectedEdit"]
+            assert reject["issue"] == "invalid_heading_depth" and reject["minimumHeadingDepth"] == 3
+        body = "## Invalid section title" if len(prompts) == 1 else "Persist the page after creation."
+        return result(tool("spec_edit", section="product", taskOwner="", markdown=body,
+                           revision=current["specRevision"], reason="State the required behavior.", verification=""))
+
+    service = HarnessService(store, provider)
+    try:
+        state = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=[actor]))
+        command(service, state.id, "start")
+        reached_build = await wait_until(service, state.id, lambda current: current.experiment.phase != "plan")
+        assert len(prompts) == 4 and "Persist the page after creation." in reached_build.canvas
+        failures = [row for row in service.repo.all(state.id, "tool", actor) if row.data["result"].get("issue")]
+        assert len(failures) == 1 and failures[0].data["recovery"] is True
+        assert service.repo.all(state.id, "plan_completion", actor)[0].data["specRevision"] == 1
+    finally:
+        await service.close()
+
+
 async def test_interrupted_plan_recovery_cannot_publish_completion_on_resume(store, model):
     actor = "qa-engineer"
     svc = HarnessService(store, model)

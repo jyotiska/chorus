@@ -2,7 +2,7 @@
 from collections import deque
 
 
-def frozen_evidence_inventory(repo, state):
+def frozen_evidence_inventory(repo, state, *, include_build_anchors=False):
     """Count frozen activity and retain bounded citation examples for the report."""
     through = state.experiment.frozen.evidenceThrough
 
@@ -56,10 +56,14 @@ def frozen_evidence_inventory(repo, state):
             totals["specEdits"] += 1
             if record.sequence < plan_end:
                 workers[record.agentId]["planSpecEdit"] = f"change:{record.sequence}"
+            elif include_build_anchors:
+                workers[record.agentId]["buildSpecEdit"] = f"change:{record.sequence}"
 
     for record in records("commit"):
         if record.agentId in workers:
             totals["commitRecords"] += 1
+            if include_build_anchors:
+                workers[record.agentId]["commit"] = f"commit:{record.sequence}"
 
     for record in records("pr"):
         if record.agentId in workers:
@@ -69,5 +73,7 @@ def frozen_evidence_inventory(repo, state):
                 workers[record.agentId]["mergedPr"] = f"pr:{record.sequence}"
             elif status == "review":
                 totals["prReviewRecords"] += 1
+                if include_build_anchors:
+                    workers[record.agentId]["prReview"] = f"pr:{record.sequence}"
 
     return {"through": through, "totals": totals, "workers": workers, "directedBoardExamples": list(directed_posts)}

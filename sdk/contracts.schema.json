@@ -223,9 +223,16 @@
       "additionalProperties": false,
       "properties": {
         "callsPerAttempt": {
-          "minimum": 1,
-          "title": "Callsperattempt",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Callsperattempt"
         },
         "repeatedReadCalls": {
           "minimum": 1,
@@ -312,6 +319,48 @@
         "checkpoint"
       ],
       "title": "BuildApplicationCheck",
+      "type": "object"
+    },
+    "BuildRecovery": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "repeated_reads",
+            "no_progress",
+            "publication_blocked"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "deadlineAt": {
+          "title": "Deadlineat",
+          "type": "string"
+        },
+        "lastProgressAt": {
+          "title": "Lastprogressat",
+          "type": "string"
+        },
+        "discoveryRemaining": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Discoveryremaining"
+        }
+      },
+      "required": [
+        "reason",
+        "deadlineAt",
+        "lastProgressAt"
+      ],
+      "title": "BuildRecovery",
       "type": "object"
     },
     "BuildStop": {
@@ -889,8 +938,15 @@
           "type": "array"
         },
         "callCeiling": {
-          "title": "Callceiling",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Callceiling"
         },
         "engineVersion": {
           "title": "Engineversion",
@@ -1210,10 +1266,17 @@
           "type": "array"
         },
         "callLimit": {
-          "maximum": 10000,
-          "minimum": 1,
-          "title": "Calllimit",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Calllimit"
         },
         "solvingSeconds": {
           "maximum": 86400,
@@ -1386,8 +1449,15 @@
           "$ref": "#/$defs/DeepSWETask"
         },
         "callLimit": {
-          "title": "Calllimit",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Calllimit"
         },
         "solvingSeconds": {
           "title": "Solvingseconds",
@@ -1990,6 +2060,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ExperimentReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "judgeEvidenceRepair": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JudgeEvidenceRepair"
             },
             {
               "type": "null"
@@ -3076,6 +3157,27 @@
       "title": "Journal",
       "type": "object"
     },
+    "JudgeEvidenceRepair": {
+      "additionalProperties": false,
+      "properties": {
+        "removedCitations": {
+          "minimum": 1,
+          "title": "Removedcitations",
+          "type": "integer"
+        },
+        "unassessedScores": {
+          "minimum": 0,
+          "title": "Unassessedscores",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removedCitations",
+        "unassessedScores"
+      ],
+      "title": "JudgeEvidenceRepair",
+      "type": "object"
+    },
     "JudgeReport": {
       "additionalProperties": false,
       "properties": {
@@ -3293,6 +3395,7 @@
         "reason": {
           "enum": [
             "repeated_reads",
+            "repeated_rejections",
             "call_limit"
           ],
           "title": "Reason",
@@ -3466,6 +3569,11 @@
           "minimum": 1,
           "title": "Maxruns",
           "type": "integer"
+        },
+        "feedbackOnMerge": {
+          "default": false,
+          "title": "Feedbackonmerge",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4734,6 +4842,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/BuildStop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "buildRecovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BuildRecovery"
             },
             {
               "type": "null"

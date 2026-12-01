@@ -104,6 +104,12 @@ def _deliverable_markdown(plan):
     return "\n".join(lines)
 
 
+class SpecHeadingError(ValueError):
+    def __init__(self, minimum_depth: int):
+        super().__init__("Headings inside this body must be below the section heading level.")
+        self.minimum_depth = minimum_depth
+
+
 class ExperimentSpec:
     def __init__(self, repo, authorize):
         self.repo = repo
@@ -334,7 +340,7 @@ class ExperimentSpec:
                 raise ValueError("A SPEC.md section body may contain up to 100,000 characters.")
             check_blocks(markdown, allow_headings=True)
             if any(heading.depth <= len(path) for heading in sections(markdown)):
-                raise ValueError("Headings inside this body must be below the section heading level.")
+                raise SpecHeadingError(len(path) + 1)
             before = _body(state.canvas, path)
             if state.experiment is not None and section == "tasks":
                 self.validate_checklist_edit(state, actor, task_owner, before, markdown, verification)

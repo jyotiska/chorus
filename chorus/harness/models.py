@@ -81,6 +81,7 @@ class PublicCheckProfile(Model):
     commands: list[PublicCheckCommand] = Field(min_length=1, max_length=8)
     timeoutSeconds: int = Field(default=45, ge=1, le=120)
     maxRuns: int = Field(default=12, ge=1, le=50)
+    feedbackOnMerge: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def valid_commands(self):
@@ -137,12 +138,12 @@ class TaskGap(Model):
 
 
 class AppPlanLimits(Model):
-    callsPerAttempt: int = Field(ge=1)
+    callsPerAttempt: int | None = Field(ge=1)
     repeatedReadCalls: int = Field(ge=1)
 
 
 class PlanningStop(Model):
-    reason: Literal["repeated_reads", "call_limit"]
+    reason: Literal["repeated_reads", "repeated_rejections", "call_limit"]
     calls: int
     repeatedReadCalls: int
     lastProgressAt: str
@@ -153,6 +154,13 @@ class BuildStop(Model):
     calls: int
     recoveryCalls: int
     lastProgressAt: str
+
+
+class BuildRecovery(Model):
+    reason: Literal["repeated_reads", "no_progress", "publication_blocked"]
+    deadlineAt: str
+    lastProgressAt: str
+    discoveryRemaining: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class Worker(Model):
@@ -176,6 +184,7 @@ class Worker(Model):
     remainingTasks: list[TaskGap] = Field(default_factory=list)
     planningStop: PlanningStop | None = Field(default=None, exclude_if=lambda value: value is None)
     buildStop: BuildStop | None = Field(default=None, exclude_if=lambda value: value is None)
+    buildRecovery: BuildRecovery | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LeaseView(Model):
@@ -422,6 +431,11 @@ class ExperimentReport(Model):
     missingWork: list[str]
 
 
+class JudgeEvidenceRepair(Model):
+    removedCitations: int = Field(ge=1)
+    unassessedScores: int = Field(ge=0)
+
+
 class DeepSWETask(Model):
     id: str
     datasetCommit: str
@@ -449,7 +463,7 @@ class DeepSWECondition(Model):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
     model: str = Field(min_length=1, max_length=160)
     slots: list[DeepSWESlot] = Field(min_length=1, max_length=15)
-    callLimit: int = Field(ge=1, le=10000)
+    callLimit: int | None = Field(ge=1, le=10000)
     solvingSeconds: int = Field(ge=1, le=86400)
     publicChecks: CheckDigest | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -510,7 +524,7 @@ class DeepSWEResult(Model):
 class DeepSWERun(Model):
     condition: DeepSWECondition | None = None
     task: DeepSWETask
-    callLimit: int
+    callLimit: int | None
     solvingSeconds: int
     callsReserved: int = 0
     planCallsReserved: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
@@ -532,6 +546,7 @@ class ExperimentState(Model):
     frozen: FrozenExperiment | None = None
     judgeAttempts: int = 0
     report: ExperimentReport | None = None
+    judgeEvidenceRepair: JudgeEvidenceRepair | None = Field(default=None, exclude_if=lambda value: value is None)
     rubric: Literal["application-v1", "deliverable-v1", "deepswe-v1"] = "application-v1"
     deliverablePlan: DeliverablePlan | None = None
     deepswe: DeepSWERun | None = None
@@ -673,7 +688,7 @@ class DeepSWECampaign(Model):
     manifest: DeepSWECampaignRequest
     trials: list[CampaignTrial]
     scores: list[CampaignScore]
-    callCeiling: int
+    callCeiling: int | None
     engineVersion: str
     promptVersion: str
     publicCheckProfile: PublicCheckPin | None = Field(default=None, exclude_if=lambda value: value is None)

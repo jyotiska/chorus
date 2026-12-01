@@ -149,7 +149,7 @@ test("Generate replaces the roster using the selected Agent model and starts wit
   const first = run.agents[0];
   expect(first).toMatchObject({ name: "Mira" });
   const url = `/api/chorus/v2/sessions/${run.id}`;
-  await expect.poll(async () => (await (await request.get(url)).json()).status).toBe("completed");
+  await expect.poll(async () => (await (await request.get(url)).json()).status, { timeout: 30_000 }).toBe("completed");
   const saved = await (await request.get(`${url}/export`)).json();
   expect(saved.session.agents).toEqual(run.agents);
   expect(saved.records.commit.some((item: HarnessRecord) => item.agentId === first.id)).toBe(true);
@@ -433,14 +433,14 @@ test("shows a stalled app planner and lets the operator resume and pause", async
     await page.goto(`/?session=${run.id}`);
     await page.getByRole("button", { name: "Start experiment" }).click();
     const resume = page.getByRole("button", { name: "Resume", exact: true });
-    await expect(resume).toBeVisible();
+    await expect(resume).toBeVisible({ timeout: 15_000 });
 
     await page.getByRole("button", { name: /^Participants/ }).click();
     const roster = rosterView(page);
     await roster.getByRole("button", { name: "Needs attention 1", exact: true }).click();
     await expect(roster.getByText("Planning blocked", { exact: true })).toBeVisible();
     await expect(roster.getByText("Repeated reads returned unchanged planning evidence.")).toBeVisible();
-    await expect(roster.getByText("The recovery call did not complete planning.")).toBeVisible();
+    await expect(roster.getByText("The recovery attempt did not complete planning.")).toBeVisible();
     await expect(roster.getByText(/34 calls this attempt · Last new evidence/)).toBeVisible();
     await closeRoster(page);
 

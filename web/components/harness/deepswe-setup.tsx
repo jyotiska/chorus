@@ -45,7 +45,8 @@ function ConditionEditor({ value, catalog, change }: {
       {" "}Allow agents to run public checks · {catalog.publicCheckProfile.profile.name}
     </label></div>}
     <div className="swe-fields">
-      <label>Total model calls<input type="number" min={1} max={10000} required value={value.callLimit || ""} onChange={e => change({ ...value, callLimit: Number(e.target.value) })} /></label>
+      <label>Total model calls<input type="number" min={1} max={10000} placeholder="No limit" value={value.callLimit ?? ""}
+        onChange={e => change({ ...value, callLimit: e.target.value === "" ? null : Number(e.target.value) })} /></label>
       <label>Solving time (seconds)<input type="number" min={1} max={86400} required value={value.solvingSeconds || ""} onChange={e => change({ ...value, solvingSeconds: Number(e.target.value) })} /></label>
     </div>
   </section>;
@@ -80,7 +81,8 @@ export function DeepSWESetup() {
   const selected = tasks.find(entry => entry.task.id === taskId);
   const taskCatalog = selected ? { ...catalog, ...selected, publicCheckProfile: selected.publicCheckProfile } : catalog;
   const trials = conditions.length * repeats;
-  const calls = repeats * conditions.reduce((sum, c) => sum + c.callLimit, 0);
+  const hasCallLimit = conditions.every(c => c.callLimit !== null);
+  const calls = repeats * conditions.reduce((sum, c) => sum + (c.callLimit ?? 0), 0);
   const unavailable = conditions.some(c => [c.model, ...c.slots.map(s => s.model ?? c.model)].some(id =>
     !catalog.models.some(m => m.id === id && m.available !== false)));
   const reason = catalog.unavailableReason || (unavailable ? "Choose an available model for each worker." : "");
@@ -131,7 +133,7 @@ export function DeepSWESetup() {
     <div className="swe-fields"><label>Repeats per condition<input type="number" required min={1} max={30} value={repeats || ""} onChange={e => setRepeats(Number(e.target.value))} /></label>
       {trials > 1 && <label>Campaign name<input value={name} maxLength={100} required onChange={e => setName(e.target.value)} /></label>}
     </div>
-    <p>{trials} {trials === 1 ? "trial" : "trials"} · Up to {calls} model calls</p>
+    <p>{trials} {trials === 1 ? "trial" : "trials"} · {hasCallLimit ? `Up to ${calls} model calls` : "No model-call ceiling"}</p>
     {reason && <p role="status" className="notice">{reason}</p>}
     {error && <p role="alert">{error}</p>}
     <button type="submit" className="primary-btn" disabled={!taskCatalog.task || !!reason || busy}>{busy ? "Starting…" : trials === 1 ? "Start DeepSWE run" : "Start campaign"}</button>

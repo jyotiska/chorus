@@ -93,11 +93,13 @@ class Campaigns:
                                         reward=bench.result.reward if bench and bench.result else None,
                                         calls=bench.callsReserved if bench else 0, usage=usage.total if usage else None,
                                         wallTimeMs=usage.wallTimeMs if usage else None))
+        limits = [condition.callLimit for condition in manifest.conditions]
+        ceiling = None if None in limits else manifest.repeats * sum(limit for limit in limits if limit is not None)
         return DeepSWECampaign(id=cid, manifest=manifest, status=data["status"], error=data["error"], trials=trials,
                                scores=scores(manifest.conditions, manifest.repeats, trials),
                                engineVersion=data["engineVersion"], promptVersion=data["promptVersion"],
                                publicCheckProfile=data.get("publicCheckProfile"),
-                               callCeiling=manifest.repeats * sum(c.callLimit for c in manifest.conditions))
+                               callCeiling=ceiling)
 
     def compare(self, cid, other_id, candidate_name, baseline_name):
         candidate = self.report(cid)
@@ -152,7 +154,8 @@ class Campaigns:
                     condition = trial["condition"]
                     frozen = [Persona.model_validate(p) for p in data["rosters"][condition]]
                     state = self.service.experiments.create_deepswe(profile, manifest.conditions[condition],
-                                                                    roster=frozen, campaign_slot=(cid, index), check_profile=check_profile)
+                                                                    roster=frozen, campaign_slot=(cid, index), check_profile=check_profile,
+                                                                    campaign_versions=(data["engineVersion"], data["promptVersion"]))
                 if state.status == "ready":
                     state = self.command(state, "start")
                 elif resume and state.status == "paused":
@@ -179,7 +182,14 @@ class Campaigns:
                 raise ChorusError("INVALID_STATE", "Only a paused campaign can resume.", 409)
             manifest = DeepSWECampaignRequest.model_validate(data["manifest"])
             profile = await checked_profile(manifest.task)
-            if (data["engineVersion"], data["promptVersion"]) != (deepswe.TEAM_VERSION, deepswe.TEAM_PROMPT):
+            if (data["engineVersion"], data["promptVersion"]) not in {
+                (deepswe.TEAM_VERSION, deepswe.TEAM_PROMPT),
+                (deepswe.PREVIOUS_TEAM_VERSION, deepswe.PREVIOUS_TEAM_PROMPT),
+                (deepswe.SHARED_RECOVERY_TEAM_VERSION, deepswe.SHARED_RECOVERY_TEAM_PROMPT),
+                (deepswe.WORKSPACE_TEAM_VERSION, deepswe.WORKSPACE_TEAM_PROMPT),
+                (deepswe.FOCUSED_TEAM_VERSION, deepswe.FOCUSED_TEAM_PROMPT),
+                (deepswe.PUBLICATION_TEAM_VERSION, deepswe.PUBLICATION_TEAM_PROMPT),
+            }:
                 raise ChorusError("VERSION_MISMATCH", "Restore the campaign engine and prompt versions.", 409)
             if data.get("publicCheckProfile") and data.get("publicCheckVersion") != public_checks.VERSION:
                 raise ChorusError("VERSION_MISMATCH", "Restore the campaign's public check policy version.", 409)

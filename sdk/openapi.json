@@ -1379,6 +1379,16 @@
               "type": "string",
               "title": "Cid"
             }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Download"
+            }
           }
         ],
         "responses": {
@@ -3437,8 +3447,15 @@
       "AppPlanLimits": {
         "properties": {
           "callsPerAttempt": {
-            "type": "integer",
-            "minimum": 1.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Callsperattempt"
           },
           "repeatedReadCalls": {
@@ -3526,6 +3543,47 @@
           "checkpoint"
         ],
         "title": "BuildApplicationCheck"
+      },
+      "BuildRecovery": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "repeated_reads",
+              "no_progress",
+              "publication_blocked"
+            ],
+            "title": "Reason"
+          },
+          "deadlineAt": {
+            "type": "string",
+            "title": "Deadlineat"
+          },
+          "lastProgressAt": {
+            "type": "string",
+            "title": "Lastprogressat"
+          },
+          "discoveryRemaining": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discoveryremaining"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason",
+          "deadlineAt",
+          "lastProgressAt"
+        ],
+        "title": "BuildRecovery"
       },
       "BuildStop": {
         "properties": {
@@ -4091,7 +4149,14 @@
             "title": "Scores"
           },
           "callCeiling": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Callceiling"
           },
           "engineVersion": {
@@ -4457,9 +4522,16 @@
             "title": "Slots"
           },
           "callLimit": {
-            "type": "integer",
-            "maximum": 10000.0,
-            "minimum": 1.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Calllimit"
           },
           "solvingSeconds": {
@@ -4516,9 +4588,16 @@
             "title": "Slots"
           },
           "callLimit": {
-            "type": "integer",
-            "maximum": 10000.0,
-            "minimum": 1.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Calllimit"
           },
           "solvingSeconds": {
@@ -4685,7 +4764,14 @@
             "$ref": "#/components/schemas/DeepSWETask"
           },
           "callLimit": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Calllimit"
           },
           "solvingSeconds": {
@@ -5311,6 +5397,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ExperimentReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "judgeEvidenceRepair": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JudgeEvidenceRepair"
               },
               {
                 "type": "null"
@@ -6388,6 +6484,27 @@
         ],
         "title": "Journal"
       },
+      "JudgeEvidenceRepair": {
+        "properties": {
+          "removedCitations": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Removedcitations"
+          },
+          "unassessedScores": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unassessedscores"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "removedCitations",
+          "unassessedScores"
+        ],
+        "title": "JudgeEvidenceRepair"
+      },
       "JudgeReport": {
         "properties": {
           "rubricVersion": {
@@ -6605,6 +6722,7 @@
             "type": "string",
             "enum": [
               "repeated_reads",
+              "repeated_rejections",
               "call_limit"
             ],
             "title": "Reason"
@@ -6777,6 +6895,11 @@
             "minimum": 1.0,
             "title": "Maxruns",
             "default": 12
+          },
+          "feedbackOnMerge": {
+            "type": "boolean",
+            "title": "Feedbackonmerge",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -8114,6 +8237,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/BuildStop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "buildRecovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildRecovery"
               },
               {
                 "type": "null"

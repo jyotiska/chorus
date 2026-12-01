@@ -263,7 +263,7 @@ export type Turnstartedat = string | null;
 export type Task = string;
 export type Reason1 = string;
 export type Remainingtasks = TaskGap[];
-export type Reason2 = "repeated_reads" | "call_limit";
+export type Reason2 = "repeated_reads" | "repeated_rejections" | "call_limit";
 export type Calls1 = number;
 export type Repeatedreadcalls = number;
 export type Lastprogressat = string;
@@ -271,6 +271,10 @@ export type Reason3 = "repeated_reads" | "no_progress" | "reported_blocker" | "r
 export type Calls2 = number;
 export type Recoverycalls = number;
 export type Lastprogressat1 = string;
+export type Reason4 = "repeated_reads" | "no_progress" | "publication_blocked";
+export type Deadlineat = string;
+export type Lastprogressat2 = string;
+export type Discoveryremaining = number | null;
 export type Workers = Worker[];
 export type Status2 =
   | "ready"
@@ -389,6 +393,8 @@ export type Agents5 = AgentScorecard[];
  */
 export type Collaboration = CriterionScore[];
 export type Missingwork = string[];
+export type Removedcitations = number;
+export type Unassessedscores = number;
 export type Rubric = "application-v1" | "deliverable-v1" | "deepswe-v1";
 export type Kind2 = "file" | "repository" | "unavailable";
 export type Path2 = string;
@@ -421,7 +427,7 @@ export type Model4 = string | null;
  * @maxItems 15
  */
 export type Slots = DeepSWESlot[];
-export type Calllimit = number;
+export type Calllimit = number | null;
 export type Solvingseconds = number;
 export type Publicchecks1 = string | null;
 export type Id11 = string;
@@ -432,10 +438,10 @@ export type Image = string;
 export type Verifierimage = string;
 export type Platform = string;
 export type Pierversion = string;
-export type Calllimit1 = number;
+export type Calllimit1 = number | null;
 export type Solvingseconds1 = number;
 export type Callsreserved = number;
-export type Deadlineat = string | null;
+export type Deadlineat1 = string | null;
 export type Stopreason = ("call_limit" | "deadline" | "plan_stalled" | "build_stalled") | null;
 export type Patchdigest = string | null;
 export type Submittedtree = string | null;
@@ -464,8 +470,9 @@ export type Argv = string[];
 export type Commands = PublicCheckCommand[];
 export type Timeoutseconds = number;
 export type Maxruns = number;
+export type Feedbackonmerge = boolean;
 export type Policy = "agent-requested-v1";
-export type Callsperattempt = number;
+export type Callsperattempt = number | null;
 export type Repeatedreadcalls1 = number;
 export type Revision3 = string;
 export type Checkpoint = boolean;
@@ -566,7 +573,7 @@ export type Ratepercent = number | null;
 export type Pairedcount = number;
 export type Deltapoints1 = number | null;
 export type Scores1 = CampaignScore[];
-export type Callceiling = number;
+export type Callceiling = number | null;
 export type Engineversion2 = string;
 export type Promptversion2 = string;
 export type Tasks = DeepSWECatalogEntry[];
@@ -957,6 +964,7 @@ export interface Worker {
   remainingTasks: Remainingtasks;
   planningStop?: PlanningStop | null;
   buildStop?: BuildStop | null;
+  buildRecovery?: BuildRecovery | null;
 }
 export interface TaskGap {
   task: Task;
@@ -973,6 +981,12 @@ export interface BuildStop {
   calls: Calls2;
   recoveryCalls: Recoverycalls;
   lastProgressAt: Lastprogressat1;
+}
+export interface BuildRecovery {
+  reason: Reason4;
+  deadlineAt: Deadlineat;
+  lastProgressAt: Lastprogressat2;
+  discoveryRemaining?: Discoveryremaining;
 }
 export interface LeaseView {
   agentId: Agentid4;
@@ -1011,6 +1025,7 @@ export interface ExperimentState {
   frozen: FrozenExperiment | null;
   judgeAttempts: Judgeattempts;
   report: ExperimentReport | null;
+  judgeEvidenceRepair?: JudgeEvidenceRepair | null;
   rubric: Rubric;
   deliverablePlan: DeliverablePlan | null;
   deepswe: DeepSWERun | null;
@@ -1094,6 +1109,10 @@ export interface AgentScorecard {
   agentId: Agentid9;
   criteria: Criteria;
 }
+export interface JudgeEvidenceRepair {
+  removedCitations: Removedcitations;
+  unassessedScores: Unassessedscores;
+}
 export interface DeliverablePlan {
   outputs: Outputs;
   acceptanceCriteria: Acceptancecriteria;
@@ -1115,7 +1134,7 @@ export interface DeepSWERun {
   solvingSeconds: Solvingseconds1;
   callsReserved: Callsreserved;
   planCallsReserved?: Plancallsreserved;
-  deadlineAt: Deadlineat;
+  deadlineAt: Deadlineat1;
   stopReason: Stopreason;
   patchDigest: Patchdigest;
   submittedTree: Submittedtree;
@@ -1172,6 +1191,7 @@ export interface PublicCheckProfile {
   commands: Commands;
   timeoutSeconds: Timeoutseconds;
   maxRuns: Maxruns;
+  feedbackOnMerge?: Feedbackonmerge;
 }
 export interface PublicCheckCommand {
   id: Id12;

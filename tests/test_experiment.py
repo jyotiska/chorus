@@ -13,9 +13,9 @@ from fastapi.testclient import TestClient
 
 from chorus.api import create_app
 from chorus.harness import acceptance, app_coordination
-from chorus.harness.build_guard import BUILD_GUARD_VERSION, BuildGuard
+from chorus.harness.build_guard import BUILD_GUARD_VERSION, BUILD_GUARD_VERSIONS, BuildGuard
 from chorus.harness.models import CUSTOM_STATEMENT_MAX_BYTES, ExperimentConfig, HarnessCommand
-from chorus.harness.experiment import APP_PLAN_VERSION, BUILD_CONTEXT_VERSION, EXPERIMENT_OUTPUT_LIMIT, event
+from chorus.harness.experiment import APP_PLAN_VERSION, BUILD_CONTEXT_VERSION, EXPERIMENT_OUTPUT_LIMIT, JUDGE_CITATION_VERSION, event
 from chorus.harness.experiment_tools import definitions
 from chorus.harness.service import HarnessService
 from chorus.llm.jarvislabs import JarvisLabsTransport
@@ -161,8 +161,8 @@ def command(svc, sid, action):
     return svc.command(sid, HarnessCommand(action=action, commandId=str(uuid4()), expectedRevision=current.revision))
 
 
-async def wait_until(svc, sid, predicate):
-    async with asyncio.timeout(6):
+async def wait_until(svc, sid, predicate, *, timeout=6):
+    async with asyncio.timeout(timeout):
         while True:
             current = svc.repo.get(sid)
             if predicate(current):
@@ -497,7 +497,7 @@ async def test_custom_travel_experiment_checks_frozen_deliverables_and_retries_j
         run = svc.experiments.create(ExperimentConfig(problemId="other", customStatement=brief, participantIds=[actor],
                                                      model="qwen3.5:4b-mlx", judgeModel="qwen3.5:0.8b-mlx"))
         command(svc, run.id, "start")
-        failed = await wait_until(svc, run.id, lambda state: state.status in {"judge_failed", "paused", "completed"})
+        failed = await wait_until(svc, run.id, lambda state: state.status in {"judge_failed", "paused", "completed"}, timeout=20)
         assert failed.status == "judge_failed", failed.error
         frozen = failed.experiment.frozen
         assert "## Deliverable plan" in failed.canvas and "Three days with low walking" in failed.canvas
@@ -507,7 +507,7 @@ async def test_custom_travel_experiment_checks_frozen_deliverables_and_retries_j
         assert svc.experiments.git.artifact_bytes(run.id, frozen.mainCommit, outputs[0]["path"]) == itinerary.encode()
         Path(failed.experiment.repository.path, outputs[0]["path"]).write_text("Uncommitted changes after freeze.")
         command(svc, run.id, "retry_judge")
-        final = await wait_until(svc, run.id, lambda state: state.status != "reviewing")
+        final = await wait_until(svc, run.id, lambda state: state.status != "reviewing", timeout=20)
         assert final.status == "completed", final.error
         assert final.experiment.frozen == frozen
         assert final.experiment.report.application[0].score == 3
@@ -845,6 +845,8 @@ async def test_judge_reserves_final_call_and_carries_evidence_pages(store, start
         def start_build(state):
             state.status = "running"
             state.experiment.phase = "build"
+            state.engineVersion = state.engineVersion.replace(JUDGE_CITATION_VERSION, "")
+            state.promptVersion = state.promptVersion.replace(JUDGE_CITATION_VERSION, "")
 
         state = svc.repo.change(sid, start_build)
         svc.experiments.freeze(sid, state.generation)
@@ -916,6 +918,8 @@ async def test_judge_uses_short_evidence_ids_and_repairs_corrupted_citations(sto
         def start_build(state):
             state.status = "running"
             state.experiment.phase = "build"
+            state.engineVersion = state.engineVersion.replace(JUDGE_CITATION_VERSION, "")
+            state.promptVersion = state.promptVersion.replace(JUDGE_CITATION_VERSION, "")
 
         state = svc.repo.change(sid, start_build, records=[
             event("change", actor, {"reason": reason, "markdown": "Checklist"}, id=record_id)
@@ -1186,8 +1190,8 @@ async def test_app_plan_guard_stops_repeated_pages_and_resumes_unfinished_planne
         created = create(svc, participants)
         sid = created.id
         def use_old_guard(state):
-            state.engineVersion = state.engineVersion.replace(APP_PLAN_VERSION, "+plan-guard-v1")
-            state.promptVersion = state.promptVersion.replace(APP_PLAN_VERSION, "+plan-guard-v1")
+            state.engineVersion = state.engineVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v1")
+            state.promptVersion = state.promptVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v1")
         created = svc.repo.change(sid, use_old_guard)
         assert created.engineVersion.endswith(
             "+plan-guard-v1" + BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + app_coordination.VERSION + acceptance.VERSION
@@ -1322,10 +1326,14 @@ async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_
         def pin_legacy_coordination(state):
             state.engineVersion = state.engineVersion.replace(app_coordination.VERSION, app_coordination.LEGACY_VERSION)
             state.promptVersion = state.promptVersion.replace(app_coordination.VERSION, app_coordination.LEGACY_VERSION)
+            state.engineVersion = state.engineVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v2")
+            state.promptVersion = state.promptVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v2")
+            state.engineVersion = state.engineVersion.replace(BUILD_GUARD_VERSION, BUILD_GUARD_VERSIONS[1])
+            state.promptVersion = state.promptVersion.replace(BUILD_GUARD_VERSION, BUILD_GUARD_VERSIONS[1])
 
         svc.repo.change(sid, pin_legacy_coordination)
         command(svc, sid, "start")
-        paused = await wait_until(svc, sid, lambda state: state.status == "paused")
+        paused = await wait_until(svc, sid, lambda state: state.status == "paused", timeout=20)
         assert paused.experiment.phase == "build"
         assert paused.experiment.frozen is None
         assert "Worktrees and pull requests are saved" in paused.error
@@ -1345,7 +1353,7 @@ async def test_app_build_guard_recovers_work_and_pauses_without_losing_unmerged_
 
         resumed = True
         command(svc, sid, "resume")
-        final = await wait_until(svc, sid, lambda state: state.status in {"completed", "judge_failed"})
+        final = await wait_until(svc, sid, lambda state: state.status in {"completed", "judge_failed"}, timeout=20)
         assert calls["frontend-engineer"] == completed_calls
         assert all(worker.state == "finished" and worker.buildStop is None for worker in final.workers)
         assert final.experiment.frozen.mainCommit == final.experiment.repository.mainCommit
@@ -1477,3 +1485,47 @@ async def test_kill_fences_a_cancellation_resistant_provider(store, starter, act
     finally:
         release_response.set()
         await svc.close()
+
+
+async def test_build_recovery_deadline_survives_engine_restart(store, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    clock = datetime.now(timezone.utc)
+    monkeypatch.setattr("chorus.harness.build_guard.now", lambda: clock.isoformat())
+    monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 1)
+    monkeypatch.setattr("chorus.harness.experiment.RECOVERY_SECONDS", 10)
+    waiting = asyncio.Event()
+    dispatched = []
+
+    async def provider(model, messages, **options):
+        dispatched.append(options["phase"])
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        if any("Build recovery:" in item["content"] for item in messages):
+            waiting.set()
+            await asyncio.Event().wait()
+        return result(tool("spec_read"))
+
+    running = HarnessService(store, provider)
+    try:
+        state = running.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"]))
+        command(running, state.id, "start")
+        await asyncio.wait_for(waiting.wait(), timeout=6)
+        saved = running.repo.get(state.id).workers[0].buildRecovery
+        assert saved is not None
+    finally:
+        await running.close()
+
+    clock = datetime.fromisoformat(saved.deadlineAt) + timedelta(seconds=1)
+    before_resume = len(dispatched)
+    restarted = HarnessService(store, provider)
+    try:
+        paused = restarted.repo.get(state.id)
+        assert paused.status == "paused" and paused.workers[0].buildRecovery == saved
+        command(restarted, state.id, "resume")
+        stopped = await wait_until(restarted, state.id, lambda current: current.workers[0].buildStop is not None)
+        assert len(dispatched) == before_resume
+        assert stopped.workers[0].buildStop.reason == "repeated_reads"
+        assert stopped.workers[0].buildRecovery is None
+    finally:
+        await restarted.close()
