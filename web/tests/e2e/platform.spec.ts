@@ -43,7 +43,7 @@ test("hides Qwen in the archive picker and submits the selected OpenAI model", a
   await expect(page.getByRole("button", { name: "Run Simulation", exact: true })).toBeDisabled();
   await model.click();
   await expect(page.getByRole("option")).toHaveText(["GPT-6-Luna", "GPT-6.1 Terra", "GPT-6.2 Sol",
-    "DeepSeek V4.1 Flash 1017", "MiniMax M3.1 Flash", "GLM 5.3 Flash"]);
+    "DeepSeek V4.1 Flash 1017", "GLM 5.3 Flash", "MiniMax M3.1 Flash"]);
   await expect(page.getByText("OpenAI APIs", { exact: true })).toBeVisible();
   await page.getByRole("option", { name: "GPT-6.2 Sol", exact: true }).click();
   await page.getByRole("button", { name: "Run Simulation", exact: true }).click();
