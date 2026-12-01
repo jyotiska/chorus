@@ -30,6 +30,26 @@ The saved campaign manifest identifies the task and verifier pins, conditions, r
 
 The resolution rate is the share of graded trials with a passing reward. A missing reward, infrastructure failure, or cancellation is ungraded. Paired comparisons use repeats graded in both conditions with compatible task and verifier revisions. Review matched coverage, elapsed time, and actual cost alongside resolution rate. Equal call limits can produce different costs.
 
+## Install the ten-task suite
+
+The [suite pins](../scripts/deepswe-suite.toml) list the ten tasks with the highest published pass rates in the DeepSWE v1.1 task catalog when the suite was selected. The installer fetches each pinned repository base and runs the five verifier controls before registering each new task. It uses Linux AMD64 images, so the Docker daemon must be able to run that platform.
+
+From a Chorus source installation, set up the dataset and Pier once or reuse an existing verifier directory with this layout.
+
+```bash
+deepswe_root="$HOME/.local/share/chorus/deepswe-v1.1"
+mkdir -p "$deepswe_root"
+git clone --filter=blob:none https://github.com/datacurve-ai/deep-swe.git "$deepswe_root/dataset"
+uv venv --python 3.12 "$deepswe_root/pier-venv"
+uv pip install --python "$deepswe_root/pier-venv/bin/python" 'datacurve-pier==0.3.1'
+
+.venv/bin/python scripts/install_deepswe_suite.py "$deepswe_root"
+export CHORUS_DEEPSWE_PROFILES_DIR="$deepswe_root/profiles"
+.venv/bin/chorus launch
+```
+
+Select **DeepSWE** in the web setup to see the installed tasks. Rerun the installer to continue after a calibration failure. Use `--task <task-id>` to install individual tasks. Existing profiles with matching settings are reused.
+
 ## Local verifier setup
 
 Use a source installation of Chorus with access to a Linux Docker daemon. Check out the DeepSWE release and fetch each matching repository base into a separate local Git repository. Resolve the image references from each pinned task manifest to immutable digests for your worker's platform. If `tests/Dockerfile` uses the task image as its base, set both pins to that digest. The worker pins the `FROM` line and builds the separate verifier with the official test files. Install `datacurve-pier==0.3.1` in a separate Python 3.12 virtual environment. Keep the checkouts and profiles outside the Chorus repository.

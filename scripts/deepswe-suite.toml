@@ -1,0 +1,16 @@
+# DeepSWE v1.1. The pinned task manifests supply the repository, base commit,
+# public instructions, and image tags. Digests below select linux/amd64 images.
+dataset_commit = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
+platform = "linux/amd64"
+
+[images]
+true-myth-iterable-collection-combinators = "sha256:7bdf0b71ad1b632b8be3f8befe0a5a584d2f185c154ba4fe7d3bbf2a6871d72b"
+happy-dom-abort-pending-body-reads = "sha256:930ec9d5c14868da048c6cdd96a06dc394ec09b0b7b12a2cad2e63476a59c3e6"
+narwhals-rolling-window-suite = "sha256:a94da0d6a13d23612acec72b399ae93baf72b875a354f05d3613ed6b552be2c1"
+drizzle-orm-window-function-builders = "sha256:c83d567eff0ad65e331e26bd3019e128f4fe1c377e3377938e2511e47679ca9b"
+returns-validated-error-accumulation = "sha256:f1a88a58920be20192034003a6711a2dfd952bad72207b98e16f5f47f2377287"
+httpx-deterministic-cookie-store = "sha256:47d0af14d988caa7d22b14312be2c3ee4e9ac799a5679bd83d19f298d346749d"
+sql-formatter-bigquery-pipe-formatting = "sha256:55cb06e5abda4330f35745e53a6485d53bc13db6732f4c40bff783c0bacc34e8"
+actionlint-action-pinning-lint = "sha256:522a6e93a31656d03cc79474dafc5542bb27109051914d5566d7d29789c2a1a6"
+psd-tools-blend-range-api = "sha256:05d7f88b07f2420a6a5b0c2f0a3218047c2ffa07fe856358df2083958841f524"
+goreleaser-retry-publish-auditing = "sha256:778c43a00bb317e8e0b266b212b187be7765a12dbdadde3ba2f4bceba9c40080"
