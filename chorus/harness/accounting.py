@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from chorus.harness.models import ExperimentUsageReport, Record, Usage, UsageReport
 from chorus.llm.caching import CACHE_SCOPE
-from chorus.llm.jarvislabs import GLM_REASONING_EFFORT, JarvisLabsTransport
-from chorus.llm.model_ids import DEEPSEEK_FLASH, GLM_FLASH, JARVISLABS_MODEL_ALIASES, LEGACY_GLM_FLASH, find_model
+from chorus.llm.jarvislabs import JarvisLabsTransport
+from chorus.llm.model_ids import DEEPSEEK_FLASH, GLM_FLASH, JARVISLABS_MODEL_ALIASES, find_model
 from chorus.llm.openai import GPT6_REASONING_EFFORT, OpenAIHTTPError, assert_gpt6_budget, gpt6_input_estimate
 from chorus.llm.openrouter import REASONING_ALLOWANCE
 from chorus.llm.transport import assert_budget, tool_input_format
@@ -112,8 +112,8 @@ def call_data(rid, phase, model, route, prompt_version):
     data["cacheMode"] = os.getenv("CHORUS_OPENAI_CACHE_MODE", "implicit") if route == "openai" else None
     if route == "openai" and model in GPT6_REASONING_EFFORT:
         data["reasoningEffort"] = GPT6_REASONING_EFFORT[model]
-    elif route == "jarvislabs" and model in (GLM_FLASH, LEGACY_GLM_FLASH):
-        data["reasoningEffort"] = GLM_REASONING_EFFORT
+    elif route == "jarvislabs" and (effort := JarvisLabsTransport.reasoning_effort(model)):
+        data["reasoningEffort"] = effort
     return data
 
 

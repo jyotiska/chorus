@@ -23,6 +23,8 @@ GPT6_INPUT_LIMIT = 250_000
 GPT6_CONTEXT_WINDOW = 1_050_000
 GPT6_VERIFY_THRESHOLD = 225_000
 GPT6_REASONING_EFFORT = {"gpt-6-luna": "none", "gpt-6.1-terra": "low", "gpt-6.2-sol": "low"}
+if os.getenv("CHORUS_LOW_REASONING_STUDY") == "1":
+    GPT6_REASONING_EFFORT["gpt-6-luna"] = "low"
 
 
 class OpenAIHTTPError(ChorusError):
