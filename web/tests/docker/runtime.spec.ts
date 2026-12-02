@@ -12,7 +12,7 @@ async function createExperiment(request: APIRequestContext) {
 }
 
 function view(page: Page, name: string) {
-  return page.getByRole("navigation", { name: "Session views" }).getByRole("button", { name, exact: true });
+  return page.getByRole("main").getByRole("button", { name, exact: true });
 }
 
 function app(page: Page) {
@@ -30,8 +30,12 @@ test("runs the saved starter and shares a real isolated shell with Browser", asy
   const runtime = `${api}/sessions/${id}/runtime`;
   try {
     await page.goto(`/?session=${id}`);
-    await expect(page.getByRole("navigation", { name: "Session views" }).getByRole("button"))
-      .toHaveText(["Board", "SPEC.md", "Repository", "Results", "Browser", "Terminal"]);
+    const views = page.getByRole("navigation", { name: "Session views" });
+    for (const name of ["Board", "Repository", "Results"]) {
+      await expect(views.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole("navigation", { name: "Side pane views" }).getByRole("button", { name: "SPEC.md" })).toBeVisible();
+    await expect(view(page, "Terminal")).toBeVisible();
     await view(page, "Browser").click();
     await page.getByRole("button", { name: "Run", exact: true }).click();
     const browser = page.getByRole("region", { name: "Browser workspace" });
