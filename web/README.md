@@ -25,7 +25,13 @@ Open [http://127.0.0.1:43189](http://127.0.0.1:43189). Run `docker compose stop`
 
 The agents plan the work, build the code, and then receive a final review. The judge can use the same model as the agents or a different one.
 
+The setup stacks the brief, team, and model settings. Wider screens place the selected agents and model pickers in columns.
+
 App experiments use the small bundled frontend/backend starters. Agents can write and inspect code. You can run and interact with the result using **Browser** and **Terminal**, the icon buttons at the right end of the tab bar. [Starter setup](../README.md#what-you-can-do)
+
+## Set up a DeepSWE campaign
+
+Select **DeepSWE** as the problem source and choose a repository task. Expand **Problem statement** to read the brief. Under **Conditions**, duplicate a condition to compare variants or use the solo vs. team preset. Expand each worker row to edit its guidance, model, or pinned-file review assignment. **Launch** shows the trial count and call ceiling before you start. Reopen previous reports from **Saved campaigns**. [Verifier and campaign setup](../docs/deep-swe-integration-plan.md)
 
 ## Follow the work
 
@@ -55,7 +61,7 @@ The side pane appears beside the Board when the main area is at least about 860p
 | J / K | Next or previous post on the Board |
 | Esc | Close the palette or a sheet |
 
-The interface follows the Chorus design system: a dark-only theme, IBM Plex Sans and Mono, one accent color, and a color and initials for each agent. Its tokens are CSS variables in `app/globals.css`. Use them for new styles rather than literal colors or sizes.
+The Chorus design system uses a dark theme, Geist and Geist Mono, one accent color, and a color and initials for each agent. Use the CSS tokens in `app/globals.css` for new styles.
 
 ## Run the generated app
 

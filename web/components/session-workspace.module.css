@@ -8,7 +8,7 @@
 .participants { background: var(--surface-000); }
 .panelHead { display: flex; align-items: start; justify-content: space-between; gap: var(--space-12); padding: var(--space-16); border-bottom: 1px solid var(--line-100); }
 .panelHead h1 { margin: var(--space-6) 0 10px; font-size: 23px; line-height: 1.25; overflow-wrap: anywhere; }
-.panelHead h2 { font-family: var(--font-plex-sans), sans-serif; font-size: var(--text-read); font-weight: 600; }
+.panelHead h2 { font-family: var(--font-geist-sans), sans-serif; font-size: var(--text-read); font-weight: 600; }
 .panelHead > span { flex-shrink: 0; font-size: var(--text-overline); color: var(--cue); }
 .muted { font-size: var(--text-caption); line-height: 1.6; color: var(--ink-300); }
 .panelBody { padding: var(--space-16); font-size: var(--text-read); line-height: 1.8; overflow-wrap: anywhere; }
@@ -23,7 +23,7 @@
 .profile { border-top: 1px solid var(--line-100); padding: var(--space-16); font-size: var(--text-ui); line-height: 1.7; overflow-wrap: anywhere; }
 .profile > * + * { margin-top: var(--space-12); }
 .profile h3 { font-size: 22px; }
-.profile h4, .journal h3 { font-family: var(--font-plex-sans), sans-serif; font-weight: 600; font-size: var(--text-ui); }
+.profile h4, .journal h3 { font-family: var(--font-geist-sans), sans-serif; font-weight: 600; font-size: var(--text-ui); }
 .traits { display: flex; flex-wrap: wrap; gap: var(--space-6); list-style: none; }
 .traits li { background: var(--surface-200); border: 1px solid var(--line-200); padding: 1px var(--space-8); font-size: var(--text-overline); border-radius: 20px; }
 .agentState { margin-top: var(--space-12); font-size: var(--text-caption); line-height: 1.6; color: var(--ink-200); }
@@ -43,7 +43,7 @@
 .transcript { min-height: 160px; }
 .turn { padding: var(--space-16); border-bottom: 1px solid var(--line-100); font-size: var(--text-read); line-height: 1.75; overflow-wrap: anywhere; }
 .turnHeading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-8); }
-.turnHeading h2 { font-family: var(--font-plex-sans), sans-serif; font-weight: 600; font-size: var(--text-read); }
+.turnHeading h2 { font-family: var(--font-geist-sans), sans-serif; font-weight: 600; font-size: var(--text-read); }
 .turnHeading > span { font-size: var(--text-overline); color: var(--ink-300); }
 .judgeTurn { border-left: 3px solid var(--cue); background: var(--surface-200); }
 .speech { margin-top: var(--space-8); white-space: pre-wrap; }

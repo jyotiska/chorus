@@ -1,4 +1,4 @@
-.app { --paper:#f5f3ec; --ink:#292d2b; --muted:#6d756e; --line:#d9ddd3; --accent:#315b49; width:100%; min-height:100vh; background:var(--paper); color:var(--ink); font-family:var(--font-plex-sans, var(--font-dm-sans)),sans-serif; padding:0 clamp(18px,4vw,72px) 24px; line-height:1.6; }
+.app { --paper:#f5f3ec; --ink:#292d2b; --muted:#6d756e; --line:#d9ddd3; --accent:#315b49; width:100%; min-height:100vh; background:var(--paper); color:var(--ink); font-family:var(--font-geist-sans, var(--font-plex-sans, var(--font-dm-sans))),sans-serif; padding:0 clamp(18px,4vw,72px) 24px; line-height:1.6; }
 .app * { box-sizing:border-box; }
 .app button,.app select,.app input { font:inherit; }
 .app button,.app select { cursor:pointer; }
@@ -9,15 +9,15 @@
 .app input[type=checkbox] { accent-color:var(--accent); width:16px; height:16px; }
 .app input:not([type=checkbox]):not([type=range]),.app select { border:1px solid var(--line); padding:10px var(--space-12, 12px); background:#fffefa; min-width:0; border-radius:4px; }
 .app h1,.app h2,.app h3 { color:var(--ink); margin:0 0 10px; font-weight:500; }
-.app h1 { font-family:var(--font-forum),Georgia,serif; font-size:clamp(32px,4.5vw,62px); line-height:1.12; letter-spacing:-.025em; }
+.app h1 { font-family:var(--font-geist-sans, var(--font-forum)),Georgia,serif; font-size:clamp(32px,4.5vw,62px); line-height:1.12; letter-spacing:-.025em; }
 .app h2 { font-size:var(--text-run-title, 20px); }
 .app h3 { font-size:var(--text-pane-title, 17px); margin-top:var(--space-24, 24px); }
 .app p { margin:var(--space-8, 8px) 0 15px; }
 .app small { font-size:var(--text-overline, 11px); color:var(--muted); overflow-wrap:anywhere; }
 .app a { color:var(--accent); text-underline-offset:4px; }
 .header { min-height:100px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); gap:var(--space-20, 20px); }
-.brand { font-family:var(--font-plex-sans, var(--font-dm-sans)),sans-serif; font-size:var(--text-run-title, 18px); text-decoration:none; color:var(--ink)!important; display:flex; gap:var(--space-24, 22px); align-items:center; }
-.brand span,.headerNote { font-family:var(--font-plex-sans, var(--font-dm-sans)),sans-serif; font-size:var(--text-overline, 11px); letter-spacing:.04em; color:var(--muted); }
+.brand { font-family:var(--font-geist-sans, var(--font-plex-sans, var(--font-dm-sans))),sans-serif; font-size:var(--text-run-title, 18px); text-decoration:none; color:var(--ink)!important; display:flex; gap:var(--space-24, 22px); align-items:center; }
+.brand span,.headerNote { font-family:var(--font-geist-sans, var(--font-plex-sans, var(--font-dm-sans))),sans-serif; font-size:var(--text-overline, 11px); letter-spacing:.04em; color:var(--muted); }
 .intro { padding:56px 0 42px; max-width:680px; }
 .intro p:last-child { max-width:530px; color:var(--muted); font-size:var(--text-pane-title, 16px); }
 .eyebrow { text-transform:uppercase; letter-spacing:.15em; font-size:var(--text-overline, 10px); font-weight:600; color:var(--muted); }
@@ -1228,7 +1228,7 @@
 .repositoryLink { padding: 0; text-decoration: underline; cursor: pointer; }
 
 /* Chorus design system refinements (dark workspace only). Tokens fall back for other hosts. */
-.darkWorkspace { font-family: var(--font-plex-sans, var(--font-dm-sans)), system-ui, sans-serif; }
+.darkWorkspace { font-family: var(--font-geist-sans, var(--font-plex-sans, var(--font-dm-sans))), system-ui, sans-serif; }
 .darkWorkspace .newPosts { background: var(--cue, var(--raised)); color: var(--on-cue, var(--ink)); border-color: transparent; border-radius: 999px; font-weight: 500; font-size: var(--text-caption, 12px); box-shadow: var(--shadow-popover, 0 2px 8px #0004); }
 .darkWorkspace .post small { font-family: var(--font-plex-mono, var(--font-geist-mono)), monospace; font-size: var(--text-overline, 11px); color: var(--ink-300, var(--muted)); }
 .darkWorkspace .markdown :is(h1, h2, h3) { letter-spacing: -0.005em; }
@@ -1253,7 +1253,7 @@
 .avatar {
   flex: none; display: inline-grid; place-items: center; box-sizing: border-box;
   border-radius: var(--radius-sm-px, 5px); background: var(--surface-400, #2a3039);
-  color: var(--on-voice, #0c0e11); font-family: var(--font-plex-sans, var(--font-dm-sans)), system-ui, sans-serif;
+  color: var(--on-voice, #0c0e11); font-family: var(--font-geist-sans, var(--font-plex-sans, var(--font-dm-sans))), system-ui, sans-serif;
   font-weight: 600; letter-spacing: -0.01em; line-height: 1; user-select: none;
 }
 .specOwner .avatar { vertical-align: -3px; }

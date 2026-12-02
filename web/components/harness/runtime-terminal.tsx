@@ -16,6 +16,8 @@ export function RuntimeTerminal({ id }: { id: string }) {
   useEffect(() => {
     const container = host.current;
     if (!container) return;
+    const fontFamily = getComputedStyle(container).getPropertyValue("--font-geist-mono").trim() || "monospace";
+    const fontSize = 13;
     let closed = false;
     let terminal: Xterm | undefined;
     let connection: WebSocket | undefined;
@@ -24,12 +26,13 @@ export function RuntimeTerminal({ id }: { id: string }) {
     async function connect() {
       const [{ Terminal }, { FitAddon }, ticket] = await Promise.all([
         import("@xterm/xterm"), import("@xterm/addon-fit"), client.terminal(id),
+        document.fonts.load(`${fontSize}px ${fontFamily}`).catch(() => []),
       ]);
       if (closed || !container) return;
       const socket = new WebSocket(ticket.url);
       socket.binaryType = "arraybuffer";
       connection = socket;
-      const view = new Terminal({ cursorBlink: true, scrollback: 2500, fontSize: 13,
+      const view = new Terminal({ cursorBlink: true, scrollback: 2500, fontFamily, fontSize,
         theme: { background: "#111615", foreground: "#e6eee9", cursor: "#d8eee0" } });
       terminal = view;
       const fit = new FitAddon();

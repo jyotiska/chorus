@@ -297,7 +297,7 @@ export function Launcher({
   const appExperiment = experiment && source === "app";
   return (
     <section className={appExperiment ? "launcher app-source" : "launcher"}>
-      {experiment && (
+      {appExperiment && (
         <p className="setup-intro">
           Describe the work, choose a team and models, then start. Agents plan together in SPEC.md,
           build in their own worktrees, and a judge reviews the merged result.

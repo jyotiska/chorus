@@ -282,7 +282,8 @@ From the home page select **DeepSWE**, choose a task and change the team, models
 | `neutral` guidance | General instructions with no selected role profile |
 | `role` guidance | Selected role name and general worker guidance |
 | `full` guidance | Full selected persona profile |
-| Call limit | Shared solving-call ceiling across Plan and Build |
+| Review a pinned file | A read-only assignment with a starting-revision file, question, and another worker as recipient |
+| Call limit | Optional shared solving-call ceiling across Plan and Build |
 | Solving time | Wall-clock budget starting with the session's Start command |
 | Repeats and seed | Replicates and deterministic condition ordering within each repeat block |
 

@@ -1,55 +1,147 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { ArrowUpRight, ChevronDown, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { CampaignManifest, DeepSWECatalog, DeepSWECondition } from "@/lib/api/chorus/harness-client";
+import { HarnessSelect } from "./select";
 import { harness, message } from "./shell";
 
 type Slot = DeepSWECondition["slots"][number];
 const neutral = (): Slot => ({ guidance: "neutral", profileId: null, model: null });
+const guidanceOptions = [
+  { value: "neutral", label: "No personality or role" },
+  { value: "role", label: "Role only" },
+  { value: "full", label: "Full profile" },
+];
 
-function ConditionEditor({ value, catalog, change }: {
-  value: DeepSWECondition; catalog: DeepSWECatalog; change: (condition: DeepSWECondition) => void;
+function SetupSelect(props: ComponentProps<typeof HarnessSelect>) {
+  const id = useId();
+  return (
+    <div className="setting-field">
+      <label htmlFor={id}>{props.label}</label>
+      <HarnessSelect {...props} id={id} />
+    </div>
+  );
+}
+
+function ConditionEditor({ value, catalog, actions, change }: {
+  value: DeepSWECondition;
+  catalog: DeepSWECatalog;
+  actions: ReactNode;
+  change: (condition: DeepSWECondition) => void;
 }) {
   const profiles = catalog.agents.filter(agent => agent.role);
-  const models = catalog.models.filter(model => !model.hiddenFromPicker).map(model =>
-    <option key={model.id} value={model.id} disabled={model.available === false}>{model.label}</option>);
+  const models = catalog.models.filter(model => !model.hiddenFromPicker).map(model => ({
+    value: model.id, label: model.label, disabled: model.available === false,
+  }));
+  const workerModels = [{ value: "", label: "Use team model" }, ...models];
+  const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }));
   function editSlot(index: number, patch: Partial<Slot>) {
     change({ ...value, slots: value.slots.map((slot, i) => i === index ? { ...slot, ...patch } : slot) });
   }
-  return <section className="swe-condition" aria-label={value.name || "Condition"}>
-    <div className="swe-fields">
-      <label>Condition name<input required maxLength={80} value={value.name} onChange={e => change({ ...value, name: e.target.value })} /></label>
-      <label>Team model<select value={value.model} onChange={e => change({ ...value, model: e.target.value })}>{models}</select></label>
-    </div>
-    <ol className="swe-roster">
-      {value.slots.map((slot, i) => <li key={i}>
-        <strong>Worker {i + 1}</strong>
-        <label>Guidance<select value={slot.guidance} onChange={e => {
-          const guidance = e.target.value as Slot["guidance"];
-          editSlot(i, { guidance, profileId: guidance === "neutral" ? null : slot.profileId ?? profiles[0].id });
-        }}><option value="neutral">No personality or role</option><option value="role">Role only</option><option value="full">Full profile</option></select></label>
-        {slot.guidance !== "neutral" && <label>Profile<select value={slot.profileId ?? ""} onChange={e => editSlot(i, { profileId: e.target.value })}>
-          {profiles.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}</select></label>}
-        <label>Worker model<select value={slot.model ?? ""} onChange={e => editSlot(i, { model: e.target.value || null })}>
-          <option value="">Use team model</option>{models}</select></label>
-        <button type="button" aria-label={`Remove worker ${i + 1}`} disabled={value.slots.length === 1}
-          onClick={() => change({ ...value, slots: value.slots.filter((_, j) => i !== j) })}>Remove</button>
-      </li>)}
-    </ol>
-    <button type="button" disabled={value.slots.length >= 15} onClick={() => change({ ...value, slots: [...value.slots, neutral()] })}>Add worker</button>
-    {catalog.publicCheckProfile && <div className="swe-actions"><label>
-      <input type="checkbox" checked={!!value.publicChecks} onChange={e => change({ ...value,
-        publicChecks: e.target.checked ? catalog.publicCheckProfile?.digest : undefined })} />
-      {" "}Allow agents to run public checks · {catalog.publicCheckProfile.profile.name}
-    </label></div>}
-    <div className="swe-fields">
-      <label>Total model calls<input type="number" min={1} max={10000} placeholder="No limit" value={value.callLimit ?? ""}
-        onChange={e => change({ ...value, callLimit: e.target.value === "" ? null : Number(e.target.value) })} /></label>
-      <label>Solving time (seconds)<input type="number" min={1} max={86400} required value={value.solvingSeconds || ""} onChange={e => change({ ...value, solvingSeconds: Number(e.target.value) })} /></label>
-    </div>
-  </section>;
+  function removeSlot(index: number) {
+    const removed = index + 1;
+    const slots = value.slots.filter((_, i) => i !== index).map(slot => {
+      if (!slot.review || slot.review.recipientSlot < removed) return slot;
+      return { ...slot, review: slot.review.recipientSlot === removed ? undefined :
+        { ...slot.review, recipientSlot: slot.review.recipientSlot - 1 } };
+    });
+    change({ ...value, slots });
+  }
+  return (
+    <section className="swe-panel swe-condition" aria-label={value.name || "Condition"}>
+      <header className="swe-panel-header swe-condition-header">
+        <label className="swe-condition-name">
+          Condition name
+          <input required maxLength={80} value={value.name} onChange={e => change({ ...value, name: e.target.value })} />
+        </label>
+        <div className="swe-buttons">{actions}</div>
+      </header>
+      <div className="swe-setup-fields">
+        <SetupSelect label="Team model" value={value.model} options={models} onValueChange={model => change({ ...value, model })} />
+        <label>Total model calls<input type="number" min={1} max={10000} placeholder="No limit" value={value.callLimit ?? ""}
+          onChange={e => change({ ...value, callLimit: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+        <label>Solving time (seconds)<input type="number" min={1} max={86400} required value={value.solvingSeconds || ""}
+          onChange={e => change({ ...value, solvingSeconds: Number(e.target.value) })} /></label>
+      </div>
+      {catalog.publicCheckProfile && (
+        <label className="swe-checkbox">
+          <input type="checkbox" checked={!!value.publicChecks} onChange={e => change({ ...value,
+            publicChecks: e.target.checked ? catalog.publicCheckProfile?.digest : undefined })} />
+          <span>Allow agents to run public checks <small>{catalog.publicCheckProfile.profile.name}</small></span>
+        </label>
+      )}
+      <div className="swe-workers">
+        <header className="swe-panel-header">
+          <h3>Workers <span className="swe-count">{value.slots.length}</span></h3>
+          <button type="button" className="subtle-btn" disabled={value.slots.length >= 15}
+            onClick={() => change({ ...value, slots: [...value.slots, neutral()] })}>
+            <Plus aria-hidden="true" /> Add worker
+          </button>
+        </header>
+        <ol className="swe-roster" role="list">
+          {value.slots.map((slot, i) => {
+            const recipients = value.slots.flatMap((candidate, j) => j !== i && !candidate.review ? [j + 1] : []);
+            const isRecipient = value.slots.some(candidate => candidate.review?.recipientSlot === i + 1);
+            const review = slot.review;
+            const profile = profiles.find(agent => agent.id === slot.profileId);
+            const model = slot.model
+              ? catalog.models.find(option => option.id === slot.model)?.label ?? slot.model
+              : "Team model";
+            return (
+              <li key={i}>
+                <details className="swe-worker">
+                  <summary>
+                    <strong>Worker {i + 1}</strong>
+                    <span className="swe-worker-profile">
+                      {profile?.name ?? "No profile"}
+                      {slot.guidance === "role" && <small>Role only</small>}
+                    </span>
+                    <span className="swe-worker-model">{model}</span>
+                    <ChevronDown aria-hidden="true" />
+                  </summary>
+                  <div className="swe-worker-editor">
+                    <div className="swe-setup-fields">
+                      <SetupSelect label="Guidance" value={slot.guidance} options={guidanceOptions} onValueChange={next => {
+                        const guidance = next as Slot["guidance"];
+                        editSlot(i, { guidance, profileId: guidance === "neutral" ? null : slot.profileId ?? profiles[0].id });
+                      }} />
+                      {slot.guidance !== "neutral" && (
+                        <SetupSelect label="Profile" value={slot.profileId} options={profileOptions}
+                          onValueChange={profileId => editSlot(i, { profileId })} />
+                      )}
+                      <SetupSelect label="Worker model" value={slot.model ?? ""} options={workerModels}
+                        onValueChange={model => editSlot(i, { model: model || null })} />
+                    </div>
+                    <label className="swe-checkbox">
+                      <input type="checkbox" checked={!!review} disabled={!review && (isRecipient || !recipients.length)}
+                        onChange={e => editSlot(i, { review: e.target.checked ? { recipientSlot: recipients[0], path: "", question: "" } : undefined })} />
+                      Review a pinned file
+                    </label>
+                    {review && (
+                      <div className="swe-setup-fields">
+                        <SetupSelect label="Send review to" value={String(review.recipientSlot)}
+                          options={recipients.map(recipient => ({ value: String(recipient), label: `Worker ${recipient}` }))}
+                          onValueChange={recipient => editSlot(i, { review: { ...review, recipientSlot: Number(recipient) } })} />
+                        <label>File to review<input required maxLength={240} value={review.path}
+                          onChange={e => editSlot(i, { review: { ...review, path: e.target.value } })} /></label>
+                        <label>Review question<input required maxLength={500} value={review.question}
+                          onChange={e => editSlot(i, { review: { ...review, question: e.target.value } })} /></label>
+                      </div>
+                    )}
+                    <button type="button" className="subtle-btn" aria-label={`Remove worker ${i + 1}`} disabled={value.slots.length === 1}
+                      onClick={() => removeSlot(i)}>Remove worker</button>
+                  </div>
+                </details>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </section>
+  );
 }
 
 export function DeepSWESetup() {
@@ -100,45 +192,119 @@ export function DeepSWESetup() {
     } catch (failure) { setError(message(failure)); }
     finally { setBusy(false); }
   }
-  return <form className="swe-form" onSubmit={e => { e.preventDefault(); void launch(); }}>
-    <section className="problem-field">
-      {tasks.length > 1 ? <label>DeepSWE task<select value={taskId} disabled={busy} onChange={e => {
-        const entry = tasks.find(option => option.task.id === e.target.value);
-        if (!entry) return;
-        setTaskId(entry.task.id);
-        setConditions(current => current.map(condition => condition.publicChecks === entry.publicCheckProfile?.digest ? condition :
-          { ...condition, publicChecks: undefined }));
-      }}>
-        {tasks.map(entry => <option key={entry.task.id} value={entry.task.id}>{entry.problem.title}</option>)}
-      </select></label> : <h2>{taskCatalog.problem.title}</h2>}
-      <p>{taskCatalog.problem.id}</p>
-      {taskCatalog.problem.statement && <details><summary>Problem statement</summary><p className="saved-statement">{taskCatalog.problem.statement}</p></details>}
-    </section>
-    <div className="swe-actions"><button type="button" onClick={() => {
-      const base = conditions[0];
-      setConditions([{ ...base, name: "Solo", slots: [neutral()] }, { ...base, name: "Team of three", slots: [neutral(), neutral(), neutral()] }]);
-      setRepeats(3);
-    }}>Use solo vs. team preset</button></div>
-    {conditions.map((condition, index) => <div key={index}>
-      <ConditionEditor value={condition} catalog={taskCatalog} change={next => setConditions(conditions.map((old, i) => i === index ? next : old))} />
-      <div className="swe-actions">
-        <button type="button" disabled={conditions.length >= 8} onClick={() => {
-          let n = conditions.length + 1;
-          while (conditions.some(c => c.name === `Condition ${n}`)) n++;
-          setConditions([...conditions, { ...condition, name: `Condition ${n}` }]);
-        }}>Duplicate condition</button>
-        {conditions.length > 1 && <button type="button" onClick={() => setConditions(conditions.filter((_, i) => i !== index))}>Remove condition</button>}
-      </div>
-    </div>)}
-    <div className="swe-fields"><label>Repeats per condition<input type="number" required min={1} max={30} value={repeats || ""} onChange={e => setRepeats(Number(e.target.value))} /></label>
-      {trials > 1 && <label>Campaign name<input value={name} maxLength={100} required onChange={e => setName(e.target.value)} /></label>}
-    </div>
-    <p>{trials} {trials === 1 ? "trial" : "trials"} · {hasCallLimit ? `Up to ${calls} model calls` : "No model-call ceiling"}</p>
-    {reason && <p role="status" className="notice">{reason}</p>}
-    {error && <p role="alert">{error}</p>}
-    <button type="submit" className="primary-btn" disabled={!taskCatalog.task || !!reason || busy}>{busy ? "Starting…" : trials === 1 ? "Start DeepSWE run" : "Start campaign"}</button>
-    {history.length > 0 && <section><h2>Saved campaigns</h2><ul>{history.map(item => <li key={item.id}>
-      <Link href={`/deepswe/${encodeURIComponent(item.id)}`}>{item.name}</Link> · {item.status} · {new Date(item.createdAt).toLocaleString()}
-    </li>)}</ul></section>}
-  </form>;
+  function selectTask(id: string) {
+    const entry = tasks.find(option => option.task.id === id);
+    if (!entry) return;
+    setTaskId(entry.task.id);
+    setConditions(current => current.map(condition => condition.publicChecks === entry.publicCheckProfile?.digest
+      ? condition
+      : { ...condition, publicChecks: undefined }));
+  }
+
+  function applyPreset() {
+    const base = conditions[0];
+    setConditions([
+      { ...base, name: "Solo", slots: [neutral()] },
+      { ...base, name: "Team of three", slots: [neutral(), neutral(), neutral()] },
+    ]);
+    setRepeats(3);
+  }
+
+  function duplicateCondition(condition: DeepSWECondition) {
+    let number = conditions.length + 1;
+    while (conditions.some(item => item.name === `Condition ${number}`)) number++;
+    setConditions([...conditions, { ...condition, name: `Condition ${number}` }]);
+  }
+
+  return (
+    <form
+      className="swe-form"
+      onSubmit={event => { event.preventDefault(); void launch(); }}
+      onInvalidCapture={event => {
+        if (!(event.target instanceof Element)) return;
+        const worker = event.target.closest<HTMLDetailsElement>(".swe-worker");
+        if (worker) worker.open = true;
+      }}
+    >
+      <section className="swe-panel" aria-labelledby="swe-task-title">
+        <header className="swe-panel-header">
+          <h2 id="swe-task-title">Repository task</h2>
+          <code className="swe-task-id">{taskCatalog.problem.id}</code>
+        </header>
+        {tasks.length > 1 ? (
+          <HarnessSelect label="DeepSWE task" value={taskId} disabled={busy} onValueChange={selectTask}
+            options={tasks.map(entry => ({ value: entry.task.id, label: entry.problem.title }))} />
+        ) : <h3 className="swe-task-title">{taskCatalog.problem.title}</h3>}
+        {taskCatalog.problem.statement && (
+          <details className="swe-statement">
+            <summary><ChevronDown aria-hidden="true" /> Problem statement</summary>
+            <p className="saved-statement">{taskCatalog.problem.statement}</p>
+          </details>
+        )}
+      </section>
+
+      <section className="swe-conditions" aria-labelledby="swe-conditions-title">
+        <header className="swe-panel-header">
+          <h2 id="swe-conditions-title">Conditions</h2>
+          <button type="button" className="subtle-btn" onClick={applyPreset}>Use solo vs. team preset</button>
+        </header>
+        {conditions.map((condition, index) => (
+          <ConditionEditor
+            key={index}
+            value={condition}
+            catalog={taskCatalog}
+            change={next => setConditions(conditions.map((old, i) => i === index ? next : old))}
+            actions={<>
+              <button type="button" className="subtle-btn" disabled={conditions.length >= 8}
+                onClick={() => duplicateCondition(condition)}>Duplicate condition</button>
+              {conditions.length > 1 && (
+                <button type="button" className="subtle-btn"
+                  onClick={() => setConditions(conditions.filter((_, i) => i !== index))}>Remove condition</button>
+              )}
+            </>}
+          />
+        ))}
+      </section>
+
+      <section className="swe-panel" aria-labelledby="swe-launch-title">
+        <h2 id="swe-launch-title">Launch</h2>
+        <div className="swe-setup-fields">
+          <label>Repeats per condition<input type="number" required min={1} max={30} value={repeats || ""}
+            onChange={event => setRepeats(Number(event.target.value))} /></label>
+          {trials > 1 && (
+            <label>Campaign name<input value={name} maxLength={100} required onChange={event => setName(event.target.value)} /></label>
+          )}
+        </div>
+        {reason && <p role="status" className="notice">{reason}</p>}
+        {error && <p role="alert">{error}</p>}
+        <footer className="swe-panel-header swe-launch-footer">
+          <p>{trials} {trials === 1 ? "trial" : "trials"} · {hasCallLimit ? `Up to ${calls} model calls` : "No model-call ceiling"}</p>
+          <button type="submit" className="primary-btn" disabled={!taskCatalog.task || !!reason || busy}>
+            {busy ? "Starting…" : trials === 1 ? "Start DeepSWE run" : "Start campaign"}
+            <ArrowUpRight aria-hidden="true" />
+          </button>
+        </footer>
+      </section>
+
+      {history.length > 0 && (
+        <details className="swe-panel swe-campaigns">
+          <summary>
+            <ChevronDown aria-hidden="true" /> <span>Saved campaigns</span> <span className="swe-count">{history.length}</span>
+          </summary>
+          <ul role="list">
+            {history.map(item => (
+              <li key={item.id}>
+                <Link href={`/deepswe/${encodeURIComponent(item.id)}`}>
+                  <span>{item.name}</span>
+                  <span className="swe-campaign-meta">
+                    {item.status} <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </form>
+  );
 }

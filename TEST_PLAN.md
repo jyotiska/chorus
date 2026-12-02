@@ -18,12 +18,13 @@ The check command prepares public, hash-verified tiktoken encoding data in ignor
 
 - Engine state, task phases, tool permissions, saved records and recovery.
 - Cancellation, duplicate operations, leases and late publication.
+- DeepSWE solving deadlines, v13 campaign resume, directed review delivery and late builder follow-up, and merge confirmation when TypeScript imports would break.
 - Provider routing, errors, token/cost reporting and unknown values using fake transports.
 - Deterministic benchmark answers and frozen model judging.
 - Git workspaces, conflicts, starter safety and missing-template API errors.
 - Preview source pinning, exact committed file export, supported repository images, and Markdown rendering, raw text and wrapped syntax highlighting.
 - Launcher supervision, CLI shutdown, immediate relaunch on the same ports, and active port conflicts.
-- Generated contracts, shared-client copies and web behavior through Chromium.
+- Generated contracts, shared-client copies, responsive experiment setup and DeepSWE campaign launch through Chromium.
 - Repository output policy and the 5 MiB file limit.
 
 Python coverage includes branches and writes `coverage.xml`; it excludes execution in browser/API subprocesses. CI retains reports for seven days, outside Git. Use the latest check output for counts rather than a static passing-test total.

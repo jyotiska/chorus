@@ -294,21 +294,25 @@ test("Other runs a pasted custom brief and restores its reviewed HTML and Markdo
   await expect(page.getByRole("dialog", { name: "Problem statement" }).locator(".saved-statement")).toHaveJSProperty("textContent", brief);
 });
 
-test("the full experiment setup fits on a laptop with all ten agents and an unavailable judge", async ({ page }) => {
+test("the experiment setup stacks its sections and lays out related controls in columns", async ({ page }) => {
   await showLocalFixtures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/?experiment=1");
 
   const title = page.getByRole("heading", { name: "New experiment", level: 1 });
+  const source = page.getByRole("combobox", { name: "Problem source" });
   const brief = page.getByRole("region", { name: "Brief", exact: true });
   const team = page.getByRole("region", { name: "Experiment team" });
+  const agents = team.getByRole("list", { name: "Selected agents" }).getByRole("listitem");
+  const models = page.getByRole("region", { name: "Models", exact: true });
   const model = page.getByRole("combobox", { name: "Agent model", exact: true });
   const judge = page.getByRole("combobox", { name: "Judge model", exact: true });
+  const summary = page.locator(".setup-summary");
   const start = page.getByRole("button", { name: "Start experiment", exact: true });
   await expect(page.locator(".experiment-setup")).toHaveCSS("color-scheme", "dark");
   await expect(title).toBeInViewport();
-  await expect(start).toBeInViewport({ ratio: 1 });
+  await expect(start).toBeVisible();
   await expect(start).toBeDisabled();
   await expect(model).toContainText("DeepSeek V4.1 Flash 1017");
   await expect(judge).toContainText("DeepSeek V4.1 Flash 1017");
@@ -325,7 +329,7 @@ test("the full experiment setup fits on a laptop with all ten agents and an unav
     await editor.getByRole("checkbox", { name: `Select ${name}`, exact: true }).check();
   }
   await editor.getByRole("button", { name: "Close Edit team" }).click();
-  await expect(team.getByRole("list", { name: "Selected agents" }).getByRole("listitem")).toHaveCount(10);
+  await expect(agents).toHaveCount(10);
 
   const options = page.getByRole("listbox");
   await model.click();
@@ -338,13 +342,49 @@ test("the full experiment setup fits on a laptop with all ten agents and an unav
   await expect(model).not.toHaveAttribute("aria-invalid", "true");
   await expect(start).toBeDisabled();
 
-  const main = page.getByRole("main");
-  for (const height of [720, 800]) {
-    await page.setViewportSize({ width: 1280, height });
-    for (const element of [title, brief, team, model, judge, start]) {
-      await expect(element).toBeInViewport({ ratio: 1 });
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const bounds = await Promise.all([source, brief, team, models, summary, start].map((element) =>
+      element.evaluate((node) => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return { top, bottom };
+      }),
+    ));
+    for (let index = 1; index < bounds.length; index++) {
+      expect(bounds[index].top).toBeGreaterThanOrEqual(bounds[index - 1].bottom);
     }
-    expect(await main.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+    const [first, second] = await agents.evaluateAll((nodes) =>
+      nodes.slice(0, 2).map((node) => {
+        const { top, bottom, left, right } = node.getBoundingClientRect();
+        return { top, bottom, left, right };
+      }),
+    );
+    const [agentPicker, judgePicker] = await Promise.all([model, judge].map((picker) =>
+      picker.evaluate((node) => {
+        const { top, bottom, left, right } = node.getBoundingClientRect();
+        return { top, bottom, left, right };
+      }),
+    ));
+    if (width === 1280) {
+      expect(second.top).toBe(first.top);
+      expect(second.left).toBeGreaterThanOrEqual(first.right);
+      expect(judgePicker.top).toBe(agentPicker.top);
+      expect(judgePicker.left).toBeGreaterThanOrEqual(agentPicker.right);
+    } else {
+      expect(second.top).toBeGreaterThanOrEqual(first.bottom);
+      expect(judgePicker.top).toBeGreaterThanOrEqual(agentPicker.bottom);
+    }
+    const summaryColumns = await summary.locator("dt").evaluateAll((nodes) => nodes.map((node) => {
+      const { top, left, right } = node.getBoundingClientRect();
+      return { title: node.textContent, top, left, right };
+    }));
+    expect(summaryColumns.map((column) => column.title)).toEqual(["Team", "Phases", "Workspace"]);
+    expect(summaryColumns[1].top).toBe(summaryColumns[0].top);
+    expect(summaryColumns[1].left).toBeGreaterThanOrEqual(summaryColumns[0].right);
+    expect(summaryColumns[2].top).toBe(summaryColumns[0].top);
+    expect(summaryColumns[2].left).toBeGreaterThanOrEqual(summaryColumns[1].right);
+    await start.scrollIntoViewIfNeeded();
+    await expect(start).toBeInViewport({ ratio: 1 });
   }
   await page.screenshot({ path: "test-results/setup-experiment-warning.png" });
 
@@ -441,7 +481,7 @@ test("shows a stalled app planner and lets the operator resume and pause", async
     await expect(roster.getByText("Planning blocked", { exact: true })).toBeVisible();
     await expect(roster.getByText("Repeated reads returned unchanged planning evidence.")).toBeVisible();
     await expect(roster.getByText("The recovery attempt did not complete planning.")).toBeVisible();
-    await expect(roster.getByText(/34 calls this attempt · Last new evidence/)).toBeVisible();
+    await expect(roster.getByText(/35 calls this attempt · Last new evidence/)).toBeVisible();
     await closeRoster(page);
 
     await request.post(fixture, { data: { appPlanningLoop: true, appPlanningDelayMs: 5000 } });
@@ -961,21 +1001,43 @@ test("DeepSWE preserves per-source drafts and previews a matched study while off
   const source = page.getByRole("combobox", { name: "Problem source" });
   await source.click();
   await page.getByRole("option", { name: "DeepSWE", exact: true }).click();
-  await expect(page.getByText("ts-pattern-match-each", { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Default team" }).getByRole("listitem")).toHaveCount(6);
-  const defaultTeam = page.getByRole("region", { name: "Default team" });
-  await expect(defaultTeam.getByRole("combobox", { name: "Team model", exact: true }).locator("option")).toHaveCount(6);
-  await expect(defaultTeam.getByRole("combobox", { name: "Worker model", exact: true }).first().locator("option")).toHaveCount(7);
-  await expect(defaultTeam.locator("option").filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Start DeepSWE run" })).toBeDisabled();
-  await expect(page.getByText(/Set CHORUS_DEEPSWE_PROFILE/)).toBeVisible();
+  const task = page.getByRole("region", { name: "Repository task" });
+  const conditions = page.getByRole("region", { name: "Conditions", exact: true });
+  const launch = page.getByRole("region", { name: "Launch", exact: true });
+  await expect(task.getByText("ts-pattern-match-each", { exact: true })).toBeVisible();
+  const defaultTeam = conditions.getByRole("region", { name: "Default team" });
+  await expect(defaultTeam.getByRole("listitem")).toHaveCount(6);
+  await expect(defaultTeam.getByRole("combobox", { name: "Guidance", exact: true })).toHaveCount(0);
+  const teamModel = defaultTeam.getByRole("combobox", { name: "Team model", exact: true });
+  const options = page.getByRole("listbox").getByRole("option");
+  await expect(page.locator(".swe-form select")).toHaveCount(0);
+  await teamModel.press("Enter");
+  await expect(options).toHaveCount(6);
+  await expect(options.filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "GPT-6-Luna", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(teamModel).toBeFocused();
+  await defaultTeam.getByText("Worker 1", { exact: true }).click();
+  const workerModel = defaultTeam.getByRole("combobox", { name: "Worker model", exact: true });
+  await expect(workerModel).toHaveText("Use team model");
+  await workerModel.click();
+  await expect(options).toHaveCount(7);
+  await expect(options.filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(launch.getByRole("button", { name: "Start DeepSWE run" })).toBeDisabled();
+  await expect(launch.getByText(/Set CHORUS_DEEPSWE_PROFILE/)).toBeVisible();
   await page.getByRole("button", { name: "Use solo vs. team preset" }).click();
   await expect(page.getByText("6 trials · Up to 720 model calls")).toBeVisible();
   await expect(page.getByRole("region", { name: "Solo", exact: true }).getByRole("listitem")).toHaveCount(1);
   const team = page.getByRole("region", { name: "Team of three" });
   await expect(team.getByRole("listitem")).toHaveCount(3);
-  await team.getByLabel("Guidance").first().selectOption("role");
-  await expect(team.getByRole("combobox", { name: "Profile", exact: true })).toHaveCount(1);
+  await team.getByText("Worker 1", { exact: true }).click();
+  const guidance = team.getByRole("combobox", { name: "Guidance", exact: true });
+  await guidance.click();
+  await page.getByRole("option", { name: "Role only", exact: true }).click();
+  const profile = team.getByRole("combobox", { name: "Profile", exact: true });
+  await profile.click();
+  await page.getByRole("option", { name: "Back-end engineer", exact: true }).click();
   await expect(page.getByRole("button", { name: "Start campaign" })).toBeDisabled();
 
   await source.click();
@@ -983,7 +1045,13 @@ test("DeepSWE preserves per-source drafts and previews a matched study while off
   await expect(draft).toHaveValue("Keep this draft when switching sources.");
   await source.click();
   await page.getByRole("option", { name: "DeepSWE", exact: true }).click();
-  await expect(team.getByLabel("Guidance").first()).toHaveValue("role");
+  await expect(guidance).toHaveText("Role only");
+  await expect(profile).toHaveText("Back-end engineer");
+  await page.setViewportSize({ width: 390, height: 720 });
+  await expect.poll(() => page.locator(".swe-form").evaluate(form => form.scrollWidth - form.clientWidth)).toBeLessThanOrEqual(1);
+  const start = launch.getByRole("button", { name: "Start campaign" });
+  await start.scrollIntoViewIfNeeded();
+  await expect(start).toBeInViewport();
 });
 
 test("saved DeepSWE results display the verifier reward after a reload", async ({ page, request }) => {
@@ -1075,17 +1143,32 @@ test("DeepSWE launches the previewed campaign and reopens paired scores", async 
   const soloChecks = page.getByRole("region", { name: "Solo", exact: true }).getByRole("checkbox", { name: /public checks/ });
   await expect(soloChecks).not.toBeChecked();
   await soloChecks.check();
-  const taskPicker = page.getByLabel("DeepSWE task");
-  await taskPicker.selectOption(second.id);
+  const taskPicker = page.getByRole("combobox", { name: "DeepSWE task" });
+  await taskPicker.click();
+  await page.getByRole("option", { name: "Second task", exact: true }).click();
   await expect(page.getByText(second.id, { exact: true })).toBeVisible();
   await page.getByText("Problem statement", { exact: true }).click();
   await expect(page.getByText("Second public instruction.")).toBeVisible();
   await expect(soloChecks).toHaveCount(0);
   await expect(page.getByText("6 trials · Up to 720 model calls")).toBeVisible();
-  await taskPicker.selectOption(task.id);
+  await taskPicker.click();
+  await page.getByRole("option", { name: catalog.problem.title, exact: true }).click();
   await expect(soloChecks).not.toBeChecked();
   await soloChecks.check();
-  await expect(page.getByRole("region", { name: "Team of three" }).getByRole("checkbox", { name: /public checks/ })).not.toBeChecked();
+  const team = page.getByRole("region", { name: "Team of three" });
+  await expect(team.getByRole("checkbox", { name: /public checks/ })).not.toBeChecked();
+  const worker = team.getByRole("listitem").first();
+  await worker.getByText("Worker 1", { exact: true }).click();
+  const review = worker.getByRole("checkbox", { name: "Review a pinned file" });
+  await review.check();
+  const recipient = worker.getByRole("combobox", { name: "Send review to" });
+  await recipient.click();
+  await page.getByRole("option", { name: "Worker 3", exact: true }).click();
+  await expect(recipient).toHaveText("Worker 3");
+  await worker.getByText("Worker 1", { exact: true }).click();
+  await page.getByRole("button", { name: "Start campaign" }).click();
+  await expect(worker.getByRole("textbox", { name: "File to review" })).toBeFocused();
+  await review.uncheck();
   await page.getByRole("button", { name: "Start campaign" }).click();
   await expect(page.getByText("+33.3 pp (3 paired)")).toBeVisible();
   await page.reload();
