@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from chorus.harness.experiment import APP_PLAN_VERSION
+from chorus.harness.review_handoff import APP_VERSION
 from chorus.harness.models import ExperimentConfig
 from chorus.harness.service import HarnessService
 from tests.test_experiment import command, result, tool, wait_until
@@ -68,6 +69,11 @@ async def test_plan_recovery_uses_current_snapshot_and_keeps_completion_gate(sto
     try:
         created = svc.experiments.create(ExperimentConfig(problemId="notion", participantIds=[peer, actor], model=model))
         sid = created.id
+        def use_legacy_recovery(current):
+            current.engineVersion = current.engineVersion.replace(APP_VERSION, "")
+            current.promptVersion = current.promptVersion.replace(APP_VERSION, "")
+
+        created = svc.repo.change(sid, use_legacy_recovery)
         assert APP_PLAN_VERSION in created.engineVersion and APP_PLAN_VERSION in created.promptVersion
         command(svc, sid, "start")
         planned = await wait_until(svc, sid, lambda current: len(current.experiment.planningCompletions) == 1)
@@ -151,6 +157,36 @@ async def test_plan_recovery_repairs_a_rejected_heading_with_one_tool_per_respon
         failures = [row for row in service.repo.all(state.id, "tool", actor) if row.data["result"].get("issue")]
         assert len(failures) == 1 and failures[0].data["recovery"] is True
         assert service.repo.all(state.id, "plan_completion", actor)[0].data["specRevision"] == 1
+    finally:
+        await service.close()
+
+
+async def test_focused_plan_retry_gets_an_explicit_action_from_deepseek(store, monkeypatch):
+    monkeypatch.setenv("CHORUS_APP_PLAN_CALL_LIMIT", "3")
+    model = "deepseek-v4.1-flash-1017"
+    plan = []
+
+    async def provider(selected, messages, **options):
+        if options["phase"] == "build":
+            return result(tool("agent_finish", reason="Finished the fixture.", remaining=[]))
+        if options["phase"] == "judge":
+            return result(content="No report in this fixture.")
+        assert selected == model
+        plan.append(messages)
+        if len(plan) == 1:
+            return result(tool("spec_read"))
+        assert {entry["function"]["name"] for entry in options["tools"]} == {"spec_edit", "plan_complete", "plan_blocked"}
+        if len(plan) == 2:
+            return result(content="The plan looks ready.")
+        assert any("The last response did not advance Plan" in entry["content"] for entry in messages)
+        return result(tool("plan_complete"))
+
+    service = HarnessService(store, provider)
+    try:
+        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"], model=model))
+        command(service, run.id, "start")
+        final = await wait_until(service, run.id, lambda current: current.experiment.phase != "plan")
+        assert len(plan) == 3 and len(final.experiment.planningCompletions) == 1
     finally:
         await service.close()
 

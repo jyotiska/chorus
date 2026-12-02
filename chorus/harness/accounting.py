@@ -16,6 +16,7 @@ from chorus.llm.openai import GPT6_REASONING_EFFORT, OpenAIHTTPError, assert_gpt
 from chorus.llm.openrouter import REASONING_ALLOWANCE
 from chorus.llm.transport import assert_budget, tool_input_format
 from chorus.llm.usage import count
+from chorus.services.errors import ChorusError
 from chorus.storage import now
 
 
@@ -169,7 +170,7 @@ class Meter:
         return output
 
     async def invoke(self, sid, actor, generation, messages, *, phase="agent", tools=None, output=2400, model=None, admit=None,
-                     prompt_version=None):
+                     prepare=None, accept=None, prompt_version=None):
         state = self.repo.get(sid)
         model = model or state.config.model
         route = self.route(model)
@@ -201,21 +202,43 @@ class Meter:
                     started = time.monotonic()
                     data.update(startedAt=now(), outcome="running")
                     self.repo.update_record(sid, rid, data)
-                sent, schema = self.request_input(route, messages, tools, phase)
+                board_posts = ()
+                if prepare:
+                    messages, board_posts = prepare()
                 options = {"output": output, "phase": phase, "run_id": rid}
+                while True:
+                    sent, schema = self.request_input(route, messages, tools, phase)
+                    try:
+                        if route == "openai" and model in GPT6_REASONING_EFFORT:
+                            assert_gpt6_budget(gpt6_input_estimate(sent, schema), output)
+                        else:
+                            assert_budget(sent, self.reserved_output(route, model, output), format=schema)
+                        break
+                    except ChorusError as error:
+                        if error.code != "CONTEXT_LIMIT" or not board_posts:
+                            raise
+                        messages, board_posts = prepare(len(board_posts) - 1)
                 if schema:
                     options["tools"] = tools
-                if route == "openai" and model in GPT6_REASONING_EFFORT:
-                    assert_gpt6_budget(gpt6_input_estimate(sent, schema), output)
-                else:
-                    assert_budget(sent, self.reserved_output(route, model, output), format=schema)
                 if admit is not None:
                     started = time.monotonic()
                     data.update(startedAt=now(), outcome="running")
                     pending = Record(id=rid, sequence=0, kind="call", agentId=actor, turn=turn, createdAt=data["queuedAt"], data=data)
                     self.repo.change(sid, admit, records=[pending], generation=generation)
                     record = pending
-                request = self.repo.append(sid, "request", actor, turn, {"callId": rid, "messages": sent, "tools": tools, "outputAllowance": output}, generation=generation)
+                request_data = {"callId": rid, "messages": sent, "tools": tools, "outputAllowance": output}
+                if board_posts:
+                    request_data["boardPostIds"] = [post.id for post in board_posts]
+                    request = Record(id=str(uuid4()), sequence=0, kind="request", agentId=actor, turn=turn,
+                                     createdAt=now(), data=request_data)
+
+                    def record_delivery(saved):
+                        recipient = next(w for w in saved.workers if w.agentId == actor)
+                        recipient.boardDeliveredThrough = max(recipient.boardDeliveredThrough, board_posts[-1].sequence)
+
+                    self.repo.change(sid, record_delivery, records=[request], generation=generation)
+                else:
+                    request = self.repo.append(sid, "request", actor, turn, request_data, generation=generation)
                 data["requestRecordId"] = request.id
                 data["requestHash"] = hashlib.sha256(json.dumps({"messages": sent, "tools": tools}, sort_keys=True).encode()).hexdigest()
                 result = await self.call(model, sent, **options)
@@ -226,6 +249,8 @@ class Meter:
                     current = self.repo.get(sid)
                     if current.generation != generation or current.experiment.phase != phase:
                         raise asyncio.CancelledError
+                    if accept:
+                        accept(current)
                 output_record = self.repo.append(sid, "output", actor, worker.currentTurnIndex if worker else 0, {"callId": rid, "message": result.get("message", {}), "doneReason": result.get("done_reason")}, generation=generation if state.experiment else None)
                 data["outputRecordId"] = output_record.id
                 if tools and route == "ollama":

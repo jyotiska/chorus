@@ -7,6 +7,7 @@ import pytest
 
 from chorus.harness.experiment_tools import tool_schema, workspace_action
 from chorus.harness.models import ExperimentConfig
+from chorus.harness.review_handoff import APP_VERSION
 from chorus.harness.service import HarnessService
 from chorus.services.errors import ChorusError
 from tests.test_experiment import command, result, tool, wait_until
@@ -70,7 +71,7 @@ async def test_recovery_directs_dirty_work_through_commit_pr_and_merge(store, mo
         if len(calls) <= 4:
             return result(tool("workspace_read", path=path))
         if len(calls) == 5:
-            assert {"git_commit", "workspace_edit"} <= names and "workspace_read" not in names
+            assert names == {"git_commit", "agent_status"}
             return result(tool("workspace_read", path=path))
         if len(calls) == 6:
             return result(tool("git_commit", message="Publish the existing draft"))
@@ -95,6 +96,8 @@ async def test_recovery_directs_dirty_work_through_commit_pr_and_merge(store, mo
         assert final.experiment.phase == "judge", final.workers
         assert final.experiment.frozen.mainCommit != final.experiment.repository.baselineCommit
         assert final.experiment.frozen.repositoryIntegration.worktrees[0].aheadOfMainCount == 0
+        starts = [row for row in service.repo.all(created.id, "activity") if row.data.get("status") == "build_recovery_started"]
+        assert len(starts) == 1 and starts[0].data["requirePublication"] is True
         rejection, = [entry for entry in service.repo.all(created.id, "tool")
                       if entry.data.get("name") == "workspace_read" and entry.data.get("recovery")]
         assert rejection.data["result"]["code"] == "FORBIDDEN"
@@ -197,6 +200,11 @@ async def test_repeated_recovery_escalates_to_publication_and_preserves_the_draf
     service = HarnessService(store, provider)
     try:
         run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"]))
+        def use_legacy_recovery(current):
+            current.engineVersion = current.engineVersion.replace(APP_VERSION, "")
+            current.promptVersion = current.promptVersion.replace(APP_VERSION, "")
+
+        service.repo.change(run.id, use_legacy_recovery)
         command(service, run.id, "start")
         await asyncio.wait_for(service.experiments.tasks[run.id], 20)
         final = service.repo.get(run.id)

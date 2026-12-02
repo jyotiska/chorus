@@ -57,6 +57,63 @@ def test_baseline_scaffold_and_worktrees(experiment):
     assert (starter / "backend" / "data.sqlite").read_text() == "Runtime data\n"
 
 
+def test_rewriting_drizzle_helper_cannot_silently_break_existing_imports(experiment):
+    harness, _, _, paths = experiment
+    actor, sid = "designer", "run-one"
+    work = paths[actor]
+    module = "pkg/src/sql/functions/window.ts"
+    caller = "pkg/src/pg-core/select.ts"
+    for path in (module, caller):
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+    original = ("export interface WindowSpecification { rows: number }\n"
+                "export function buildWindowDefinition(def: WindowSpecification) { return def.rows; }\n")
+    (work / module).write_text(original)
+    (work / caller).write_text("import { buildWindowDefinition, type WindowSpecification } from '~/sql/functions/window.ts';\n")
+    harness.commit(sid, actor, "Seed the existing API", repository_task=True)
+    seed = harness.open_pr(sid, actor, "Seed the existing API", [], repository_task=True)
+    harness.merge_pr(sid, actor, seed, repository_task=True)
+    baseline = harness.main_commit(sid)
+
+    replacement = ("export function lag() { return { over: () => 'lag' }; }\n"
+                   "export function lead() { return { over: () => 'lead' }; }\n")
+    (work / module).write_text(replacement)
+    harness.commit(sid, actor, "Rewrite the window helper", repository_task=True)
+    rewrite = harness.open_pr(sid, actor, "Rewrite the window helper", [], repository_task=True)
+    guarded = harness.merge_pr(sid, actor, rewrite, repository_task=True, safe_publication=True, check_named_imports=True)
+    assert guarded["status"] == "needs_confirmation" and harness.main_commit(sid) == baseline
+    assert guarded["brokenImports"] == [{"path": module, "importer": caller,
+                                        "exports": ["WindowSpecification", "buildWindowDefinition"]}]
+
+    (work / module).write_text(original + replacement)
+    repaired = harness.commit(sid, actor, "Preserve existing callers", repository_task=True)["commit"]
+    candidate = harness.open_pr(sid, actor, "Preserve existing callers", [], repository_task=True)
+    assert harness.merge_pr(sid, actor, candidate, repository_task=True, safe_publication=True,
+                            check_named_imports=True)["mergedCommit"] == repaired == harness.main_commit(sid)
+
+
+def test_merge_crossing_deadline_preserves_main_and_private_commit(experiment):
+    harness, _, view, paths = experiment
+    actor, sid = "designer", "run-one"
+    work = paths[actor]
+    (work / "frontend/index.js").write_text("Updated content\n")
+    tip = harness.commit(sid, actor, "Prepare change")["commit"]
+    pr = harness.open_pr(sid, actor, "Submit change", [])
+    checks = 0
+
+    def fence():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise ChorusError("RUN_LIMIT", "The solving deadline passed during merge.")
+
+    with pytest.raises(ChorusError, match="deadline passed"):
+        harness.merge_pr(sid, actor, pr, merge_fence=fence)
+    assert checks == 2
+    assert harness.main_commit(sid) == view["baselineCommit"]
+    assert git(work, "rev-parse", "HEAD") == tip
+    assert harness.merge_pr(sid, actor, pr)["mergedCommit"] == harness.main_commit(sid) == tip
+
+
 def test_repository_browser_reads_only_committed_objects_on_selected_branch(experiment):
     harness, _, view, paths = experiment
     main = harness.browse_tree("run-one", "main")

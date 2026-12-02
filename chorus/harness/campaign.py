@@ -184,6 +184,7 @@ class Campaigns:
             profile = await checked_profile(manifest.task)
             if (data["engineVersion"], data["promptVersion"]) not in {
                 (deepswe.TEAM_VERSION, deepswe.TEAM_PROMPT),
+                (deepswe.CHECKPOINT_TEAM_VERSION, deepswe.CHECKPOINT_TEAM_PROMPT),
                 (deepswe.PREVIOUS_TEAM_VERSION, deepswe.PREVIOUS_TEAM_PROMPT),
                 (deepswe.SHARED_RECOVERY_TEAM_VERSION, deepswe.SHARED_RECOVERY_TEAM_PROMPT),
                 (deepswe.WORKSPACE_TEAM_VERSION, deepswe.WORKSPACE_TEAM_PROMPT),

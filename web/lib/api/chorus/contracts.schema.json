@@ -1431,6 +1431,36 @@
       "title": "DeepSWEResult",
       "type": "object"
     },
+    "DeepSWEReviewAssignment": {
+      "additionalProperties": false,
+      "properties": {
+        "recipientSlot": {
+          "maximum": 15,
+          "minimum": 1,
+          "title": "Recipientslot",
+          "type": "integer"
+        },
+        "path": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "question": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "recipientSlot",
+        "path",
+        "question"
+      ],
+      "title": "DeepSWEReviewAssignment",
+      "type": "object"
+    },
     "DeepSWERun": {
       "additionalProperties": false,
       "properties": {
@@ -1597,6 +1627,17 @@
           ],
           "default": null,
           "title": "Model"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeepSWEReviewAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -3396,6 +3437,7 @@
           "enum": [
             "repeated_reads",
             "repeated_rejections",
+            "no_progress",
             "call_limit"
           ],
           "title": "Reason",
@@ -4859,6 +4901,12 @@
             }
           ],
           "default": null
+        },
+        "boardDeliveredThrough": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Boarddeliveredthrough",
+          "type": "integer"
         }
       },
       "required": [

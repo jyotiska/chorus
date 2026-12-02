@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Callable
 from uuid import uuid4
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Integer, String, Index, select, update
+from sqlalchemy import JSON, Integer, String, Index, func, select, update
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from chorus.storage import Base, now
 from chorus.harness.models import HarnessSnapshot, Record, RecordPage
@@ -220,6 +220,18 @@ class Repository:
             if not page.hasMore:
                 return out
             cursor = page.cursor
+
+    def directed_board(self, session_id: str, actor: str, after: int, limit: int, *, reviews_only=False) -> list[Record]:
+        mentions = func.json_each(func.json_extract(HarnessRecordRow.record, "$.data.mentionedAgentIds")).table_valued("value")
+        query = select(HarnessRecordRow).where(
+            HarnessRecordRow.session_id == session_id, HarnessRecordRow.kind == "board",
+            HarnessRecordRow.sequence > after, HarnessRecordRow.agent_id != actor,
+            select(1).select_from(mentions).where(mentions.c.value == actor).exists(),
+        )
+        if reviews_only:
+            query = query.where(func.json_extract(HarnessRecordRow.record, "$.data.review.recipientId") == actor)
+        with Session(self.engine) as db:
+            return [Record.model_validate(row.record) for row in db.scalars(query.order_by(HarnessRecordRow.sequence).limit(limit))]
 
     def recent(self, session_id: str, kind: str, agent: str | None, limit: int = 100, *, before: int | None = None) -> list[Record]:
         with Session(self.engine) as db:

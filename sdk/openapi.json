@@ -4748,6 +4748,36 @@
         ],
         "title": "DeepSWEResult"
       },
+      "DeepSWEReviewAssignment": {
+        "properties": {
+          "recipientSlot": {
+            "type": "integer",
+            "maximum": 15.0,
+            "minimum": 1.0,
+            "title": "Recipientslot"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "recipientSlot",
+          "path",
+          "question"
+        ],
+        "title": "DeepSWEReviewAssignment"
+      },
       "DeepSWERun": {
         "properties": {
           "condition": {
@@ -4905,6 +4935,16 @@
               }
             ],
             "title": "Model"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeepSWEReviewAssignment"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -4946,6 +4986,16 @@
               }
             ],
             "title": "Model"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeepSWEReviewAssignment"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6723,6 +6773,7 @@
             "enum": [
               "repeated_reads",
               "repeated_rejections",
+              "no_progress",
               "call_limit"
             ],
             "title": "Reason"
@@ -8252,6 +8303,12 @@
                 "type": "null"
               }
             ]
+          },
+          "boardDeliveredThrough": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Boarddeliveredthrough",
+            "default": 0
           }
         },
         "additionalProperties": false,

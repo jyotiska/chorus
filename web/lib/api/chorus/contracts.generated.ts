@@ -263,7 +263,7 @@ export type Turnstartedat = string | null;
 export type Task = string;
 export type Reason1 = string;
 export type Remainingtasks = TaskGap[];
-export type Reason2 = "repeated_reads" | "repeated_rejections" | "call_limit";
+export type Reason2 = "repeated_reads" | "repeated_rejections" | "no_progress" | "call_limit";
 export type Calls1 = number;
 export type Repeatedreadcalls = number;
 export type Lastprogressat = string;
@@ -275,6 +275,7 @@ export type Reason4 = "repeated_reads" | "no_progress" | "publication_blocked";
 export type Deadlineat = string;
 export type Lastprogressat2 = string;
 export type Discoveryremaining = number | null;
+export type Boarddeliveredthrough = number;
 export type Workers = Worker[];
 export type Status2 =
   | "ready"
@@ -422,6 +423,9 @@ export type Model3 = string;
 export type Guidance = "neutral" | "role" | "full";
 export type Profileid = string | null;
 export type Model4 = string | null;
+export type Recipientslot = number;
+export type Path3 = string;
+export type Question = string;
 /**
  * @minItems 1
  * @maxItems 15
@@ -592,7 +596,7 @@ export type Problemid2 = string;
 export type Customstatement1 = string | null;
 export type Model6 = string;
 export type Revision4 = string;
-export type Path3 = string;
+export type Path4 = string;
 export type Kind4 = "directory" | "file" | "link" | "submodule";
 export type Entries = RepositoryEntry[];
 export type Truncated = boolean;
@@ -965,6 +969,7 @@ export interface Worker {
   planningStop?: PlanningStop | null;
   buildStop?: BuildStop | null;
   buildRecovery?: BuildRecovery | null;
+  boardDeliveredThrough?: Boarddeliveredthrough;
 }
 export interface TaskGap {
   task: Task;
@@ -1153,6 +1158,12 @@ export interface DeepSWESlot {
   guidance: Guidance;
   profileId: Profileid;
   model: Model4;
+  review?: DeepSWEReviewAssignment | null;
+}
+export interface DeepSWEReviewAssignment {
+  recipientSlot: Recipientslot;
+  path: Path3;
+  question: Question;
 }
 export interface DeepSWETask {
   id: Id11;
@@ -1382,7 +1393,7 @@ export interface RepositoryTree {
   truncated: Truncated;
 }
 export interface RepositoryEntry {
-  path: Path3;
+  path: Path4;
   kind: Kind4;
 }
 export interface RepositoryFile {

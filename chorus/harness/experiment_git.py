@@ -18,7 +18,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile, mkdtemp
 from typing import BinaryIO
 from uuid import uuid4
 
-from chorus.harness import app_coordination
+from chorus.harness import app_coordination, typescript_exports
 from chorus.harness.models import (
     ArtifactCheck, FrozenRepositoryIntegration, FrozenWorkerIntegration, FrozenWorktreeChanges,
     RepositoryCommitDiff, RepositoryEntry, RepositoryFile, RepositoryTree,
@@ -139,6 +139,9 @@ class ExperimentGit:
 
     def _session(self, session_id: str) -> Path:
         return self.runs_root / _identifier(session_id)
+
+    def discard_unpublished(self, session_id: str):
+        shutil.rmtree(self._session(session_id))
 
     @contextmanager
     def _locked(self, session_id: str):
@@ -436,6 +439,7 @@ class ExperimentGit:
 
     def merge_pr(self, session_id: str, agent_id: str, pr: dict, *, repository_task: bool = False,
                  app_checks: bool = False, safe_publication: bool = False,
+                 check_named_imports: bool = False, merge_fence=None,
                  confirmation: tuple[list[str], str] | None = None) -> dict:
         if pr["agentId"] != agent_id:
             raise ChorusError("FORBIDDEN", "Only the PR owner can merge this contribution.", 403)
@@ -449,7 +453,7 @@ class ExperimentGit:
             merged = {**pr, "status": "merged", "mergedCommit": source, "mergedBy": agent_id}
             reflog = _git(repo, "reflog", "show", "--format=%H%x00%gs", "refs/heads/main").stdout.splitlines()
             for index, row in enumerate(reflog):
-                if row == f"{source}\0{merge_action}: Fast-forward":
+                if row == f"{source}\0{merge_action}: Fast-forward" and self._ancestor(repo, source, self._head(repo, "refs/heads/main")):
                     if safe_publication and confirmation:
                         merged["confirmedDestructivePaths"], merged["confirmationReason"] = confirmation
                     if app_checks:
@@ -474,14 +478,33 @@ class ExperimentGit:
                 merged["applicationAreas"] = self._application_areas(repo, main, source)
             if safe_publication:
                 paths = self._destructive_paths(repo, main, source)
+                broken = []
+                if check_named_imports:
+                    broken = typescript_exports.broken_imports(lambda *args, **kwargs: _git(repo, *args, **kwargs), main, source)
+                paths = sorted(set(paths) | {item["path"] for item in broken})
                 if paths or confirmation:
                     if not confirmation or sorted(confirmation[0]) != sorted(paths) or not paths:
                         return {**pr, "status": "needs_confirmation", "paths": paths,
                                 "code": "PR_DESTRUCTIVE_CHANGE",
-                                "reason": "Restore accidental damage or abandon the PR. For reviewed intentional changes, confirm the exact paths."}
+                                "reason": ("Named TypeScript exports used by existing callers were removed. Restore the exports or update the callers. "
+                                           if broken else "Restore accidental damage or abandon the PR. ")
+                                          + "For reviewed intentional changes, confirm the exact paths.",
+                                **({"brokenImports": broken} if broken else {})}
                     merged["confirmedDestructivePaths"], merged["confirmationReason"] = paths, confirmation[1]
+                    if broken:
+                        merged["brokenImports"] = broken
+            if merge_fence:
+                merge_fence()
             if _git(repo, "merge", "--ff-only", source, actor=agent_id, reflog=merge_action, check=False).returncode:
                 raise ChorusError("PR_CONFLICT", "Git could not integrate this PR cleanly into main.", 409)
+            if merge_fence:
+                try:
+                    merge_fence()
+                except ChorusError as error:
+                    if error.code == "RUN_LIMIT":
+                        # Main was clean under this lock. Restore it and preserve the author's branch.
+                        _git(repo, "reset", "--hard", main, reflog="chorus late merge rejected")
+                    raise
             return merged
 
     def main_commit(self, session_id: str) -> str:

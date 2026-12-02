@@ -1,6 +1,7 @@
 """DeepSWE task selection, submission, verification and recovery."""
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,9 +16,10 @@ from fastapi.testclient import TestClient
 import pytest
 
 from chorus.api import create_app
-from chorus.harness import deepswe
+from chorus.harness import deepswe, review_handoff
 from chorus.harness.build_guard import BuildGuard
 from chorus.harness.experiment_catalog import DEFAULT_PARTICIPANT_IDS
+from chorus.harness.experiment import event
 from chorus.harness.experiment_git import _git
 from chorus.harness.models import DeepSWECondition, DeepSWEFailureDiagnostic, DeepSWEResult, DeepSWETask
 from chorus.harness.service import HarnessService
@@ -193,6 +195,50 @@ async def test_deadline_fences_provider_output_and_grades_the_empty_patch(store,
         await svc.close()
 
 
+async def test_sleep_past_persisted_deadline_fences_the_inflight_call(store, profile, monkeypatch):
+    now = datetime.now(timezone.utc)
+    in_flight = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    async def provider(model, messages, **options):
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        in_flight.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            return result(tool("workspace_write", path="src.ts", content="late response"))
+
+    async def grade(self, patch, tree):
+        assert patch == b"" and tree == profile.task.baseTree
+        return DeepSWEResult(reward=0)
+
+    monkeypatch.setattr("chorus.harness.experiment.datetime", Clock)
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    svc = HarnessService(store, provider)
+    try:
+        run = svc.experiments.create_deepswe(profile, DeepSWECondition.model_validate(study_manifest(profile)["conditions"][0]))
+        command(svc, run.id, "start")
+        task = svc.experiments.tasks[run.id]
+        await asyncio.wait_for(in_flight.wait(), 5)
+        deadline = datetime.fromisoformat(svc.repo.get(run.id).experiment.deepswe.deadlineAt)
+        now = deadline + timedelta(seconds=1)
+        await asyncio.wait_for(task, 3)
+        final = svc.repo.get(run.id)
+        assert cancelled.is_set() and final.status == "completed"
+        assert final.experiment.deepswe.stopReason == "deadline"
+        assert final.experiment.frozen.mainCommit == profile.task.baseCommit
+        assert not any(row.data["name"] == "workspace_write" for row in svc.repo.all(run.id, "tool"))
+    finally:
+        await svc.close()
+
+
 def test_deepswe_build_guard_distinguishes_new_file_evidence_from_repeat_reads(monkeypatch):
     monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 2)
     monkeypatch.setattr("chorus.harness.build_guard.NO_PROGRESS_LIMIT", 3)
@@ -272,6 +318,91 @@ async def test_deepswe_build_recovery_freezes_and_grades_without_pausing(store, 
                 assert activity[-1].sequence <= completed.experiment.frozen.evidenceThrough
             else:
                 assert worker.state == "finished"
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize("publishes", [True, False], ids=["merges-fix", "preserves-blocked-draft"])
+async def test_deepswe_publication_checkpoint_grades_merged_main(store, profile, monkeypatch, publishes):
+    monkeypatch.setattr("chorus.harness.build_guard.REPEATED_READ_LIMIT", 1)
+    solution = "export const answer = 42;\n"
+    drafts = iter(["export const answer = 1;\n", "export const answer = 2;\n"])
+    publication_steps = []
+    recovery_deadlines = []
+    submissions = []
+
+    async def provider(model, messages, **options):
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        handoff = next(message["content"] for message in messages if message["content"].startswith("Build handoff"))
+        if publication_steps and publication_steps[-1] == "merge":
+            return result(tool("agent_finish", reason="Published the fix.", remaining=[]))
+        if "Build recovery:" not in handoff:
+            return result(tool("workspace_read", path="src.ts"))
+        if "after two stalls without merging" not in handoff:
+            return result(tool("workspace_write", path="src.ts", content=next(drafts)))
+
+        recovery_deadlines.append(svc.repo.get(state.id).workers[0].buildRecovery.deadlineAt)
+        names = {item["function"]["name"] for item in options["tools"]}
+        if not publication_steps:
+            publication_steps.append("edit")
+            return result(tool("workspace_write", path="src.ts", content=solution))
+        if publication_steps == ["edit"]:
+            assert "git_commit" in names and "Commit a coherent usable increment" in handoff
+            if not publishes:
+                publication_steps.append("blocked")
+                return result(tool("agent_status", task="Publish the fix", status="blocked",
+                                   reason="The required review is unavailable."))
+            publication_steps.append("commit")
+            return result(tool("git_commit", message="Publish the usable fix"))
+        if publication_steps == ["edit", "commit"]:
+            assert names == {"pr_open", "agent_status"} and "Publish the committed branch tip" in handoff
+            publication_steps.append("open")
+            return result(tool("pr_open", description="Publish the fix", tasks=[]))
+        assert publication_steps == ["edit", "commit", "open"]
+        opened = next(entry for entry in prior_tools(messages) if entry.get("status") == "open")
+        assert "pr_merge" in names and f"Merge current PR {opened['id']}" in handoff
+        publication_steps.append("merge")
+        return result(tool("pr_merge", id=opened["id"]))
+
+    async def grade(self, patch, tree):
+        submissions.append((patch, tree))
+        content = _git(worktree, "show", f"{tree}:src.ts").stdout
+        return DeepSWEResult(reward=int(content == solution))
+
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    svc = HarnessService(store, provider)
+    try:
+        condition = DeepSWECondition.model_validate(study_manifest(profile)["conditions"][0])
+        state = svc.experiments.create_deepswe(profile, condition, campaign_versions=(
+            deepswe.CHECKPOINT_TEAM_VERSION, deepswe.CHECKPOINT_TEAM_PROMPT,
+        ))
+        worktree = Path(state.experiment.repository.worktrees[0].path)
+        command(svc, state.id, "start")
+        await asyncio.wait_for(svc.experiments.tasks[state.id], 20)
+        final = svc.repo.get(state.id)
+        assert final.status == "completed", (final.error, final.workers, publication_steps)
+        benchmark = final.experiment.deepswe
+        assert len(submissions) == 1
+        patch, tree = submissions[0]
+        assert tree == benchmark.submittedTree and sha256(patch).hexdigest() == benchmark.patchDigest
+        frozen = final.experiment.frozen
+        assert tree == _git(worktree, "rev-parse", f"{frozen.mainCommit}^{{tree}}").stdout.strip()
+        starts = [record.data for record in svc.repo.all(state.id, "activity", "worker-1")
+                  if record.data.get("status") == "build_recovery_started"]
+        assert [start.get("requirePublication", False) for start in starts] == [False, False, True]
+        assert set(recovery_deadlines) == {starts[-1]["deadlineAt"]}
+        assert benchmark.result.reward == int(publishes)
+        if publishes:
+            assert publication_steps == ["edit", "commit", "open", "merge"]
+            assert solution.encode() in patch
+            merged = next(record.data for record in svc.repo.all(state.id, "pr") if record.data["status"] == "merged")
+            assert merged["mergedCommit"] == frozen.mainCommit
+        else:
+            assert publication_steps == ["edit", "blocked"]
+            assert final.workers[0].buildStop.reason == "reported_blocker"
+            assert tree == profile.task.baseTree and patch == b""
+            assert (worktree / "src.ts").read_text() == solution
     finally:
         await svc.close()
 
@@ -457,7 +588,7 @@ async def test_deepswe_plan_budget_keeps_finished_peers_and_grades(store, profil
         if actor != "worker-3":
             return result(tool("plan_complete"))
         if recovery:
-            assert {item["function"]["name"] for item in options["tools"]} == {"spec_edit", "board_write", "plan_complete", "plan_blocked"}
+            assert {item["function"]["name"] for item in options["tools"]} == {"spec_edit", "plan_complete", "plan_blocked"}
             data = next(message["content"] for message in messages if "Plan recovery." in message["content"])
             assert '"completedPlanners": ["worker-1", "worker-2"]' in data
             return result(tool("plan_complete")) if recovers else result(tool("plan_blocked", reason="A dependency is unresolved."))
@@ -480,6 +611,115 @@ async def test_deepswe_plan_budget_keeps_finished_peers_and_grades(store, profil
         assert benchmark.stopReason == (None if recovers else "plan_stalled")
         assert len(completed.experiment.planningCompletions) == (3 if recovers else 2)
         assert benchmark.verificationAttempts == 1
+    finally:
+        await svc.close()
+
+
+async def test_structured_review_reopens_finished_builder_and_is_delivered_once(store, profile, monkeypatch):
+    finding = "The return type hides .over(); expose it on the builder type."
+    rejected = "x" * 606
+    solution = "export const answer = 42;\n"
+    builder_requests = []
+    review_attempts = 0
+
+    async def provider(model, messages, **options):
+        nonlocal review_attempts
+        names = {item["function"]["name"] for item in options["tools"]}
+        if options["phase"] == "plan":
+            if model == "glm-5.3-flash":
+                assert names == {"plan_complete"}
+            return result(tool("plan_complete"))
+        history = prior_tools(messages)
+        if model == "glm-5.3-flash":
+            if "review_submit" not in names:
+                return result(tool("agent_finish", reason="Submitted the finding.", remaining=[]))
+            await wait_until(svc, run.id, lambda state: state.workers[0].state == "finished")
+            review_attempts += 1
+            assert any(profile.task.baseCommit in m["content"] for m in messages)
+            if review_attempts == 1:
+                return result(tool("review_submit", finding=rejected))
+            assert "Shorten it" in history[-1]["error"] and "560" in history[-1]["error"]
+            return result(tool("review_submit", finding=finding))
+        received = [m["content"] for m in messages if m["content"].startswith("Unread directed Board posts")]
+        builder_requests.append(received)
+        if len(builder_requests) == 1:
+            return result(tool("agent_finish", reason="Initial inspection finished.", remaining=[]))
+        if received:
+            assert finding in received[0] and profile.task.baseCommit in received[0]
+            return result(tool("workspace_write", path="src.ts", content=solution),
+                          tool("git_commit", message="Repair the public type"),
+                          tool("pr_open", description="Apply the review finding", tasks=[]))
+        if history[-1].get("status") == "open":
+            return result(tool("pr_merge", id=history[-1]["id"]))
+        return result(tool("agent_finish", reason="Merged the fix.", remaining=[]))
+
+    async def grade(self, patch, tree):
+        assert solution.encode() in patch
+        assert _git(worktree, "show", f"{tree}:src.ts").stdout == solution
+        return DeepSWEResult(reward=1)
+
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    condition = DeepSWECondition.model_validate({**study_manifest(profile)["conditions"][0], "slots": [
+        {"guidance": "neutral"}, {"guidance": "neutral", "model": "glm-5.3-flash",
+                                "review": {"recipientSlot": 1, "path": "src.ts", "question": "Check .over()."}},
+    ]})
+    svc = HarnessService(store, provider)
+    try:
+        run = svc.experiments.create_deepswe(profile, condition)
+        worktree = Path(run.experiment.repository.worktrees[0].path)
+        # More unrelated posts than the regular Board page size should not hide direct feedback.
+        svc.repo.change(run.id, lambda current: setattr(current, "boardCount", 105), records=[
+            event("board", "worker-2", {"text": f"Unrelated {index}", "mentionedAgentIds": []}) for index in range(105)
+        ])
+        command(svc, run.id, "start")
+        await asyncio.wait_for(svc.experiments.tasks[run.id], 15)
+        final = svc.repo.get(run.id)
+        assert final.status == "completed", (final.error, final.workers)
+        assert review_attempts == 2 and [bool(batch) for batch in builder_requests] == [False, True, False, False]
+        feedback, = [row for row in svc.repo.all(run.id, "board") if "review" in row.data]
+        assert feedback.data["review"] == {"commit": profile.task.baseCommit, "path": "src.ts", "recipientId": "worker-1"}
+        followup = svc.repo.record(run.id, "review-followup:worker-1")
+        requests = svc.repo.all(run.id, "request", "worker-1")
+        exposure, = [row for row in requests if row.data.get("boardPostIds")]
+        assert exposure.data["boardPostIds"] == [feedback.id]
+        assert feedback.sequence < followup.sequence < exposure.sequence
+        assert final.workers[0].boardDeliveredThrough == feedback.sequence
+        assert not any(row.data["name"] == "board_read" for row in svc.repo.all(run.id, "tool", "worker-1"))
+        assert final.experiment.deepswe.result.reward == 1
+    finally:
+        await svc.close()
+
+
+async def test_queued_model_call_includes_a_post_arriving_before_dispatch(store, profile):
+    inbox = []
+
+    async def provider(model, messages, **options):
+        inbox.extend(m["content"] for m in messages if m["content"].startswith("Unread directed Board posts"))
+        return result(tool("agent_finish", reason="Reviewed the update.", remaining=[]))
+
+    svc = HarnessService(store, provider)
+    try:
+        condition = DeepSWECondition.model_validate({**study_manifest(profile)["conditions"][0],
+                                                    "slots": [{"guidance": "neutral"}] * 2})
+        runtime = svc.experiments
+        run = runtime.create_deepswe(profile, condition)
+
+        def start(current):
+            current.status = "running"
+            current.experiment.phase = "build"
+            current.experiment.deepswe.deadlineAt = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+
+        state = svc.repo.change(run.id, start)
+        gate = svc.meter.slots["cloud"] = asyncio.Semaphore(0)
+        task = asyncio.create_task(runtime.worker(run.id, "worker-1", state.generation, "build"))
+        await wait_until(svc, run.id, lambda current: current.workers[0].state == "waiting_model")
+        posts = [event("board", "worker-2", {"text": "@worker-1 The contract changed.", "mentionedAgentIds": ["worker-1"]})]
+        svc.repo.change(run.id, lambda current: setattr(current, "boardCount", 1), records=posts)
+        gate.release()
+        await asyncio.wait_for(task, 5)
+        request, = svc.repo.all(run.id, "request", "worker-1")
+        assert request.data["boardPostIds"] == [posts[0].id]
+        assert "The contract changed." in inbox[0]
     finally:
         await svc.close()
 
@@ -623,6 +863,108 @@ def test_private_edits_and_unpublished_commits_cannot_finish(tmp_path, profile, 
         completed = wait_api(client, sid, "completed")
         assert [w["state"] for w in completed["workers"]] == ["finished", "finished"]
         assert completed["experiment"]["deepswe"]["result"]["reward"] == 1
+
+
+async def test_deepswe_board_review_reaches_builder_and_changes_graded_patch(store, profile, monkeypatch):
+    profile = replace(profile, statement="Implement isEligible so that values of 10 and above qualify.")
+    path = "src.ts"
+    draft = "export const isEligible = (value: number) => value > 10;\n"
+    solution = "export const isEligible = (value: number) => value >= 10;\n"
+    review_requested = asyncio.Event()
+    feedback_posted = asyncio.Event()
+    graded = []
+
+    async def reviewer(history):
+        if not history:
+            await asyncio.wait_for(review_requested.wait(), 5)
+            return result(tool("board_read", after=0, limit=1))
+        last = history[-1]
+        if "records" in last:
+            request, = last["records"]
+            assert request["data"]["mentionedAgentIds"] == ["worker-2"]
+            revision = re.search(r"[0-9a-f]{40}", request["data"]["text"])[0]
+            return result(tool("main_read", path=path, revision=revision, offset=0))
+        if "content" in last:
+            assert last["content"] == draft
+            return result(tool("board_write", text=f"@worker-1 Reviewed {last['revision']} and found that {path} "
+                                                    "rejects 10, so replace `value > 10` with `value >= 10`."))
+        assert last["text"].startswith("@worker-1 Reviewed ")
+        feedback_posted.set()
+        return result(tool("agent_finish", reason="Posted the boundary finding.", remaining=[]))
+
+    async def builder(history):
+        if not history:
+            return result(tool("workspace_write", path=path, content=draft),
+                          tool("git_commit", message="Implement eligibility"),
+                          tool("pr_open", description="Add eligibility", tasks=[]))
+        last = history[-1]
+        if last.get("status") == "open":
+            return result(tool("pr_merge", id=last["id"]))
+        if last.get("status") == "merged":
+            if any("records" in row for row in history):
+                return result(tool("agent_finish", reason="Merged the boundary fix.", remaining=[]))
+            return result(tool("board_write", text=f"@worker-2 Review {path} on main {last['mergedCommit']}."))
+        if last.get("text", "").startswith("@worker-2 "):
+            review_requested.set()
+            await asyncio.wait_for(feedback_posted.wait(), 5)
+            return result(tool("board_read", after=last["sequence"], limit=1))
+        if "records" in last:
+            feedback, = last["records"]
+            initial_merge = next(row for row in history if row.get("status") == "merged")
+            assert initial_merge["mergedCommit"] in feedback["data"]["text"]
+            assert feedback["data"]["mentionedAgentIds"] == ["worker-1"]
+            return result(tool("workspace_read", path=path))
+        assert last["content"] == draft
+        feedback, = history[-2]["records"]
+        old_text, new_text = re.findall(r"`([^`]+)`", feedback["data"]["text"])
+        return result(tool("workspace_edit", path=path, revision=last["revision"], oldText=old_text, newText=new_text),
+                      tool("git_commit", message="Fix the boundary found in review"),
+                      tool("pr_open", description="Include 10 in the eligibility check", tasks=[]))
+
+    async def provider(model, messages, **options):
+        is_reviewer = "Your identifier is worker-2." in messages[0]["content"]
+        assert model == ("glm-5.3-flash" if is_reviewer else "gpt-6-luna")
+        if options["phase"] == "plan":
+            return result(tool("plan_complete"))
+        assert options["phase"] == "build"
+        return await (reviewer if is_reviewer else builder)(prior_tools(messages))
+
+    async def grade(self, patch, tree):
+        graded.append((patch, tree))
+        actual = _git(builder_worktree, "show", f"{tree}:{path}").stdout
+        return DeepSWEResult(reward=int(actual == solution))
+
+    monkeypatch.setattr(deepswe.Profile, "grade", grade)
+    condition = DeepSWECondition.model_validate({**study_manifest(profile)["conditions"][0], "slots": [
+        {"guidance": "neutral"}, {"guidance": "neutral", "model": "glm-5.3-flash"},
+    ]})
+    svc = HarnessService(store, provider)
+    try:
+        run = svc.experiments.create_deepswe(profile, condition)
+        builder_worktree = Path(run.experiment.repository.worktrees[0].path)
+        command(svc, run.id, "start")
+        await asyncio.wait_for(svc.experiments.tasks[run.id], 20)
+        final = svc.repo.get(run.id)
+        assert final.status == "completed", (final.error, final.workers)
+        assert [worker.state for worker in final.workers] == ["finished", "finished"]
+        request, feedback = svc.repo.all(run.id, "board")
+        assert (request.agentId, feedback.agentId) == ("worker-1", "worker-2")
+        reviewed, = [row for row in svc.repo.all(run.id, "tool", "worker-2") if row.data["name"] == "main_read"]
+        edit, = [row for row in svc.repo.all(run.id, "tool", "worker-1") if row.data["name"] == "workspace_edit"]
+        exposure = next(row for row in svc.repo.all(run.id, "request", "worker-1") if row.data["callId"] == edit.data["modelCallId"])
+        assert any(message["role"] == "tool" and feedback.data["text"] in message["content"]
+                   for message in exposure.data["messages"])
+        assert not svc.repo.all(run.id, "commit", "worker-2")
+        initial, repaired = [row for row in svc.repo.all(run.id, "pr") if row.data["status"] == "merged"]
+        assert reviewed.data["result"]["revision"] == initial.data["mergedCommit"]
+        assert initial.sequence < request.sequence < reviewed.sequence < feedback.sequence
+        assert feedback.sequence < exposure.sequence < edit.sequence < repaired.sequence
+        assert final.experiment.frozen.mainCommit == repaired.data["mergedCommit"]
+        assert final.experiment.deepswe.result.reward == 1
+        (patch, tree), = graded
+        assert solution.encode() in patch and tree == final.experiment.deepswe.submittedTree
+    finally:
+        await svc.close()
 
 
 @pytest.mark.parametrize("limit", [24, None])
@@ -789,7 +1131,8 @@ def test_registered_task_uses_its_own_pins_for_campaign_and_verification(tmp_pat
         assert client.get(f"{base}/catalog").json()["task"] == option["task"]
 
 
-def test_campaign_recovers_without_recreating_trial(tmp_path, profile, monkeypatch):
+@pytest.mark.parametrize("saved_v13", [False, True], ids=["current", "saved-v13"])
+def test_campaign_recovers_without_recreating_trial(tmp_path, profile, monkeypatch, saved_v13):
     async def working(model, messages, **options):
         await asyncio.sleep(60)
     async def finished(model, messages, **options):
@@ -803,15 +1146,20 @@ def test_campaign_recovers_without_recreating_trial(tmp_path, profile, monkeypat
     db = str(tmp_path / "recovery.sqlite3")
     base = "/api/v2/deepswe/campaigns"
     endpoint = base + "/" + manifest["requestId"]
-    with TestClient(create_app(db, working, pacing=0)) as client:
-        assert client.post(base, json=manifest).status_code == 201
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            first = client.get(endpoint).json()["trials"][0]
-            if first["calls"]:
-                break
-            time.sleep(.05)
-        assert first["sessionId"] and first["calls"] > 0
+    with monkeypatch.context() as saved_settings:
+        if saved_v13:
+            saved_settings.setattr(deepswe, "TEAM_VERSION", deepswe.CHECKPOINT_TEAM_VERSION)
+            saved_settings.setattr(deepswe, "TEAM_PROMPT", deepswe.CHECKPOINT_TEAM_PROMPT)
+        with TestClient(create_app(db, working, pacing=0)) as client:
+            launched = client.post(base, json=manifest)
+            assert launched.status_code == 201
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                first = client.get(endpoint).json()["trials"][0]
+                if first["calls"]:
+                    break
+                time.sleep(.05)
+            assert first["sessionId"] and first["calls"] > 0
     with TestClient(create_app(db, finished, pacing=0)) as client:
         assert client.get(endpoint).json()["status"] == "paused"
         assert client.post(endpoint + "/resume").status_code == 200
@@ -824,6 +1172,8 @@ def test_campaign_recovers_without_recreating_trial(tmp_path, profile, monkeypat
         assert report["status"] == "finished", report
         assert report["trials"][0]["sessionId"] == first["sessionId"]
         assert report["trials"][0]["calls"] > first["calls"]
+        assert report["engineVersion"] == launched.json()["engineVersion"]
+        assert report["promptVersion"] == launched.json()["promptVersion"]
         assert len(client.get("/api/v2/sessions").json()) == 2
 
 

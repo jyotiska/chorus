@@ -143,7 +143,7 @@ class AppPlanLimits(Model):
 
 
 class PlanningStop(Model):
-    reason: Literal["repeated_reads", "repeated_rejections", "call_limit"]
+    reason: Literal["repeated_reads", "repeated_rejections", "no_progress", "call_limit"]
     calls: int
     repeatedReadCalls: int
     lastProgressAt: str
@@ -185,6 +185,7 @@ class Worker(Model):
     planningStop: PlanningStop | None = Field(default=None, exclude_if=lambda value: value is None)
     buildStop: BuildStop | None = Field(default=None, exclude_if=lambda value: value is None)
     buildRecovery: BuildRecovery | None = Field(default=None, exclude_if=lambda value: value is None)
+    boardDeliveredThrough: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
 
 class LeaseView(Model):
@@ -447,10 +448,17 @@ class DeepSWETask(Model):
     pierVersion: str
 
 
+class DeepSWEReviewAssignment(Model):
+    recipientSlot: int = Field(ge=1, le=15)
+    path: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class DeepSWESlot(Model):
     guidance: Literal["neutral", "role", "full"]
     profileId: str | None = None
     model: str | None = None
+    review: DeepSWEReviewAssignment | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_profile(self):
@@ -466,6 +474,14 @@ class DeepSWECondition(Model):
     callLimit: int | None = Field(ge=1, le=10000)
     solvingSeconds: int = Field(ge=1, le=86400)
     publicChecks: CheckDigest | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_review_recipients(self):
+        for index, slot in enumerate(self.slots, 1):
+            if slot.review and (slot.review.recipientSlot == index or slot.review.recipientSlot > len(self.slots)
+                                or self.slots[slot.review.recipientSlot - 1].review is not None):
+                raise ValueError("A review must target another, non-reviewer worker in this condition.")
+        return self
 
 
 class DeepSWERequest(Model):

@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from fastapi.testclient import TestClient
 
 from chorus.api import create_app
-from chorus.harness import acceptance, app_coordination
+from chorus.harness import acceptance, app_coordination, review_handoff
 from chorus.harness.build_guard import BUILD_GUARD_VERSION, BUILD_GUARD_VERSIONS, BuildGuard
 from chorus.harness.models import CUSTOM_STATEMENT_MAX_BYTES, ExperimentConfig, HarnessCommand
 from chorus.harness.experiment import APP_PLAN_VERSION, BUILD_CONTEXT_VERSION, EXPERIMENT_OUTPUT_LIMIT, JUDGE_CITATION_VERSION, event
@@ -235,6 +235,8 @@ async def test_app_build_rechecks_late_merge_and_bounds_owner_followup(store, st
             if previous[-1].get("status") == "open":
                 return result(tool("pr_merge", id=previous[-1]["id"]))
             assert previous[-1]["applicationCheck"]["check"]["workflow"]["status"] == "passed"
+            assert "Startup and the workflow now pass" in check_handoff
+            assert {entry["function"]["name"] for entry in options["tools"]} == {"agent_finish", "agent_status", "spec_edit"}
             return result(finish)
         if actor == frontend:
             return result(finish)
@@ -294,9 +296,9 @@ async def test_app_build_rechecks_late_merge_and_bounds_owner_followup(store, st
         assert frozen.acceptanceCheck == checked[-1].workflow
         assert [item.aheadOfMainCount for item in frozen.repositoryIntegration.worktrees] == [0, 0]
         markers = [row for row in svc.repo.all(sid, "activity") if row.data.get("status") == "application_revisit"]
-        assert [row.agentId for row in markers] == [frontend, backend]
+        assert [row.agentId for row in markers] == [frontend]
         assert markers[0].data["mergeRevision"] == checked[0].revision
-        assert markers[1].data["mergeRevision"] == frozen.mainCommit
+        assert markers[0].data["checkRevision"] == checked[0].revision
     finally:
         await svc.close()
 
@@ -718,15 +720,16 @@ async def test_preset_build_fits_complete_history_to_admission_budget(store, sta
         created = svc.experiments.create(ExperimentConfig(
             problemId="todoist", participantIds=["frontend-engineer"], model=model,
         ))
-        assert created.engineVersion.endswith(BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + acceptance.VERSION)
-        assert created.promptVersion.endswith(BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + acceptance.VERSION)
+        suffix = BUILD_GUARD_VERSION + review_handoff.APP_VERSION + acceptance.VERSION
+        assert created.engineVersion.endswith(BUILD_CONTEXT_VERSION + suffix)
+        assert created.promptVersion.endswith(BUILD_CONTEXT_VERSION + suffix)
         sid = created.id
 
         def setup(state):
             state.status = "running"
             state.experiment.phase = "build"
-            state.engineVersion = state.engineVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
-            state.promptVersion = state.promptVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
+            state.engineVersion = state.engineVersion.removesuffix(suffix)
+            state.promptVersion = state.promptVersion.removesuffix(suffix)
             if legacy:
                 state.engineVersion = state.engineVersion.removesuffix(BUILD_CONTEXT_VERSION)
                 state.promptVersion = state.promptVersion.removesuffix(BUILD_CONTEXT_VERSION)
@@ -790,8 +793,9 @@ async def test_preset_build_fits_jarvis_transport_at_the_meter_boundary(store, s
         def start_build(state):
             state.status = "running"
             state.experiment.phase = "build"
-            state.engineVersion = state.engineVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
-            state.promptVersion = state.promptVersion.removesuffix(BUILD_GUARD_VERSION + acceptance.VERSION)
+            suffix = BUILD_GUARD_VERSION + review_handoff.APP_VERSION + acceptance.VERSION
+            state.engineVersion = state.engineVersion.removesuffix(suffix)
+            state.promptVersion = state.promptVersion.removesuffix(suffix)
 
         state = svc.repo.change(sid, start_build)
         runtime = svc.experiments
@@ -1190,8 +1194,8 @@ async def test_app_plan_guard_stops_repeated_pages_and_resumes_unfinished_planne
         created = create(svc, participants)
         sid = created.id
         def use_old_guard(state):
-            state.engineVersion = state.engineVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v1")
-            state.promptVersion = state.promptVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v1")
+            state.engineVersion = state.engineVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v1").replace(review_handoff.APP_VERSION, "")
+            state.promptVersion = state.promptVersion.replace(APP_PLAN_VERSION + JUDGE_CITATION_VERSION, "+plan-guard-v1").replace(review_handoff.APP_VERSION, "")
         created = svc.repo.change(sid, use_old_guard)
         assert created.engineVersion.endswith(
             "+plan-guard-v1" + BUILD_CONTEXT_VERSION + BUILD_GUARD_VERSION + app_coordination.VERSION + acceptance.VERSION
@@ -1381,7 +1385,7 @@ async def test_app_plan_guard_enforces_a_pinned_call_limit_without_duplicate_rea
         assert created.experiment.appPlanLimits.callsPerAttempt == 2
         command(svc, created.id, "start")
         paused = await wait_until(svc, created.id, lambda s: s.status == "paused")
-        assert paused.boardCount == calls == 2
+        assert paused.boardCount == 1 and calls == 2
         assert paused.workers[0].planningStop.reason == "call_limit"
         assert paused.workers[0].planningStop.repeatedReadCalls == 0
         assert len(svc.repo.all(created.id, "call")) == 2

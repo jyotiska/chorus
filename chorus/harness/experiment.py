@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from chorus.harness import acceptance, app_coordination, deepswe, public_checks
+from chorus.harness import acceptance, app_coordination, deepswe, public_checks, review_handoff
 from chorus.harness.build_guard import (
     BUILD_GUARD_VERSION, BUILD_GUARD_VERSIONS, RECOVERY_DISCOVERY_TOOLS, RECOVERY_SECONDS, BuildGuard,
 )
@@ -21,7 +21,7 @@ from chorus.harness.experiment_catalog import DEFAULT_PARTICIPANT_IDS, load_expe
 from chorus.harness.experiment_git import ExperimentGit
 from chorus.harness.experiment_spec import ExperimentSpec, SpecHeadingError, checklist
 from chorus.harness.experiment_team import brief_key, generate_team
-from chorus.harness.experiment_tools import EVIDENCE_KINDS, definitions, tool_schema, workspace_action
+from chorus.harness.experiment_tools import EVIDENCE_KINDS, definitions, file_path, tool_schema, workspace_action
 from chorus.harness.judge_inventory import frozen_evidence_inventory
 from chorus.harness.models import (
     CUSTOM_PROBLEM_ID, CUSTOM_STATEMENT_MAX_BYTES, AppPlanLimits, BuildApplicationCheck, DeepSWERun, DeliverablePlan, ExperimentReport, ExperimentRepository, ExperimentState, FrozenExperiment,
@@ -57,12 +57,15 @@ PLAN_READS = {"board_read", "spec_read", "spec_section_read", "spec_history_read
 
 
 class PlanGuard:
-    def __init__(self, limits, state, *, allow_recovery=False, sequential=False, retry_empty_completion=False):
+    def __init__(self, limits, state, *, allow_recovery=False, sequential=False, retry_empty_completion=False, focused=False):
         self.limits = limits
         self.allow_recovery = allow_recovery
         self.sequential = sequential
         self.retry_empty_completion = retry_empty_completion
+        self.focused = focused
         reserved = (4 if retry_empty_completion else 3 if sequential else 1) if allow_recovery else 0
+        if allow_recovery and focused:
+            reserved += 1
         self.working_call_limit = (None if limits.callsPerAttempt is None
                                    else max(1, limits.callsPerAttempt - reserved))
         self.recovery_stage = "edit"
@@ -73,6 +76,7 @@ class PlanGuard:
         self.repeated = 0
         self.repeated_rejections = 0
         self.last_rejection = None
+        self.idle_calls = 0
         self.seen = set()
         self.shared_progress = None
         self.last_progress_at = state.updatedAt
@@ -91,6 +95,9 @@ class PlanGuard:
                                    for name, value in results):
             self.last_progress_at = now()
             self.seen.clear()
+            self.idle_calls = 0
+        elif self.focused and self.calls:
+            self.idle_calls += 1
 
         repeated = bool(results)
         for name, value in results:
@@ -125,6 +132,8 @@ class PlanGuard:
             reason = "repeated_reads"
         elif self.repeated_rejections >= self.limits.repeatedReadCalls:
             reason = "repeated_rejections"
+        elif self.focused and self.idle_calls >= 2 * self.limits.repeatedReadCalls:
+            reason = "no_progress"
         elif self.working_call_limit is not None and self.calls >= self.working_call_limit:
             reason = "call_limit"
         else:
@@ -150,7 +159,7 @@ class PlanGuard:
         if self.limits.callsPerAttempt is not None and self.calls >= self.limits.callsPerAttempt:
             return False
         if self.awaiting_completion:
-            if self.retry_empty_completion and self.recovery_stage == "complete" and not results:
+            if self.retry_empty_completion and self.recovery_stage == "complete" and (not results or self.focused):
                 self.recovery_stage = "complete_retry"
                 return True
             return False
@@ -159,12 +168,15 @@ class PlanGuard:
             self.recovery_stage = "complete"
             self.recovery_feedback = None
             return True
-        if self.recovery_stage == "edit":
+        if self.recovery_stage in {"edit", "action_retry"}:
             fixable = next((value for value in edits if value.get("code") in {"INVALID_ACTION", "CONFLICT"}), None)
             if fixable:
                 self.recovery_stage = "repair"
                 self.recovery_feedback = fixable
                 return True
+        if self.focused and self.recovery_stage == "edit" and not edits:
+            self.recovery_stage = "action_retry"
+            return True
         return False
 
 
@@ -193,8 +205,14 @@ def limited_workspace_recovery(state):
 
 def publication_checkpoint_enabled(state):
     if state.experiment.deepswe:
-        return state.engineVersion.removesuffix(public_checks.VERSION) in {deepswe.TEAM_VERSION, deepswe.ENGINE_VERSION}
+        return state.engineVersion.removesuffix(public_checks.VERSION) in deepswe.PUBLICATION_CHECKPOINT_VERSIONS
     return saved_build_guard(state) == BUILD_GUARD_VERSION
+
+
+def review_handoff_enabled(state):
+    if state.experiment.deepswe:
+        return state.engineVersion.removesuffix(public_checks.VERSION) in deepswe.HANDOFF_VERSIONS
+    return acceptance.without_version(state.engineVersion).endswith(review_handoff.APP_VERSION)
 
 
 def saved_judge_citations(state):
@@ -357,11 +375,12 @@ def exchange_bytes(group):
 
 
 def coordination_version(state):
-    return app_coordination.saved_version(acceptance.without_version(state.engineVersion))
+    return app_coordination.saved_version(acceptance.without_version(state.engineVersion).removesuffix(review_handoff.APP_VERSION))
 
 
 def without_coordination(state):
-    return acceptance.without_version(state.engineVersion).removesuffix(coordination_version(state))
+    return (acceptance.without_version(state.engineVersion).removesuffix(review_handoff.APP_VERSION)
+            .removesuffix(coordination_version(state)))
 
 
 def build_guard_enabled(state):
@@ -381,6 +400,13 @@ def publication_recovery_enabled(state):
 
 def app_checks_enabled(state):
     return coordination_version(state) == app_coordination.VERSION
+
+
+def app_checks_passed(status):
+    check = status["check"]
+    return status["current"] and check["workflow"] is not None and all(
+        check[key]["status"] == "passed" for key in ("startup", "workflow")
+    )
 
 
 def public_feedback_enabled(state):
@@ -504,7 +530,7 @@ class ExperimentRuntime:
         suffix += BUILD_GUARD_VERSION
         if version == EXPERIMENT_VERSION and app_coordination.supported(config.participantIds):
             suffix += app_coordination.VERSION
-        suffix += acceptance.version_for(problem)
+        suffix += review_handoff.APP_VERSION + acceptance.version_for(problem)
         return self.repo.create(HarnessSnapshot(
             id=sid, engineVersion=version + suffix, promptVersion=prompt + suffix,
             catalogVersion=self.catalog.version,
@@ -563,6 +589,16 @@ class ExperimentRuntime:
             sid, problem.participantIds, source=profile.repository,
             base_commit=profile.task.baseCommit, base_tree=profile.task.baseTree,
         ))
+        try:
+            for slot in condition.slots if condition else ():
+                if slot.review:
+                    file_path(Path(repository.path), slot.review.path, repository_task=True)
+                    pinned = self.git.browse_file(sid, "main", repository.baselineCommit, slot.review.path)
+                    if pinned.content is None:
+                        raise ValueError("The file cannot be read as UTF-8.")
+        except (ValueError, ChorusError):
+            self.git.discard_unpublished(sid)
+            raise ChorusError("INVALID_REQUEST", "Choose a readable UTF-8 review file in the starting revision.", 400) from None
         canvas = self.spec.initialize(Path(repository.metadataPath), roster)
         benchmark = DeepSWERun(task=profile.task, condition=condition,
                                callLimit=condition.callLimit if condition else deepswe.CALL_LIMIT,
@@ -631,7 +667,8 @@ class ExperimentRuntime:
                              deepswe.SHARED_RECOVERY_TEAM_VERSION, deepswe.SHARED_RECOVERY_ENGINE_VERSION,
                              deepswe.WORKSPACE_TEAM_VERSION, deepswe.WORKSPACE_ENGINE_VERSION,
                              deepswe.FOCUSED_TEAM_VERSION, deepswe.FOCUSED_ENGINE_VERSION,
-                             deepswe.PUBLICATION_TEAM_VERSION, deepswe.PUBLICATION_ENGINE_VERSION}
+                             deepswe.PUBLICATION_TEAM_VERSION, deepswe.PUBLICATION_ENGINE_VERSION,
+                             deepswe.CHECKPOINT_TEAM_VERSION, deepswe.CHECKPOINT_ENGINE_VERSION}
                 if action == "retry_verification":
                     supported.add(deepswe.STUDY_TEAM_VERSION)
                 if saved in supported:
@@ -653,6 +690,8 @@ class ExperimentRuntime:
                 version += saved_build_guard(state)
             if preset and app_coordination.supported(state.config.participantIds):
                 version += coordination_version(state)
+            if not state.experiment.deepswe and review_handoff_enabled(state):
+                version += review_handoff.APP_VERSION
             acceptance_version = acceptance.saved_version(state.engineVersion)
             if acceptance.check_id(state.problem, acceptance_version):
                 version += acceptance_version
@@ -730,11 +769,15 @@ class ExperimentRuntime:
             if state.experiment.phase in {"plan", "build"}:
                 stop_reason = None
                 if benchmark:
-                    remaining = (datetime.fromisoformat(benchmark.deadlineAt) - datetime.now(timezone.utc)).total_seconds()
-                    try:
-                        await asyncio.wait_for(self.solve(sid, generation), max(0, remaining))
-                    except TimeoutError:
-                        stop_reason = "deadline"
+                    if review_handoff_enabled(state):
+                        if await self.solve_before_deadline(sid, generation, benchmark.deadlineAt):
+                            stop_reason = "deadline"
+                    else:
+                        remaining = (datetime.fromisoformat(benchmark.deadlineAt) - datetime.now(timezone.utc)).total_seconds()
+                        try:
+                            await asyncio.wait_for(self.solve(sid, generation), max(0, remaining))
+                        except TimeoutError:
+                            stop_reason = "deadline"
                     state = self.repo.get(sid)
                     if not stop_reason and any(worker.state == "capped" for worker in state.workers):
                         stop_reason = "deadline" if datetime.fromisoformat(benchmark.deadlineAt) <= datetime.now(timezone.utc) else "call_limit"
@@ -796,10 +839,54 @@ class ExperimentRuntime:
             state = self.repo.get(sid)
         if state.experiment.phase == "build":
             await asyncio.gather(*(self.worker(sid, agent.id, generation, "build") for agent in state.agents))
+            if review_handoff_enabled(state):
+                await self.finish_review_build(sid, generation)
             if app_checks_enabled(state):
                 await self.finish_app_build(sid, generation)
             if public_feedback_enabled(state):
                 await self.finish_public_build(sid, generation)
+
+    async def solve_before_deadline(self, sid, generation, deadline):
+        deadline = datetime.fromisoformat(deadline)
+        def remaining():
+            return (deadline - datetime.now(timezone.utc)).total_seconds()
+
+        if remaining() <= 0:
+            return True
+        solving = asyncio.create_task(self.solve(sid, generation))
+        try:
+            while (seconds := remaining()) > 0:
+                done, _ = await asyncio.wait({solving}, timeout=min(seconds, 1))
+                if done:
+                    solving.result()
+                    return remaining() <= 0
+            return True
+        finally:
+            if not solving.done():
+                solving.cancel()
+            await asyncio.gather(solving, return_exceptions=True)
+
+    async def finish_review_build(self, sid, generation):
+        state = self.active_build(sid, generation)
+        for recipient in state.workers:
+            if recipient.state != "finished":
+                continue
+            marker = f"review-followup:{recipient.agentId}"
+            pending = self.repo.directed_board(sid, recipient.agentId, recipient.boardDeliveredThrough,
+                                               review_handoff.DELIVERY_LIMIT, reviews_only=True)
+            if not pending or self.repo.record(sid, marker):
+                continue
+
+            def reopen(current):
+                worker = self.harness.get_worker(current, recipient.agentId)
+                worker.state, worker.reason = "queued", ""
+
+            self.repo.change(sid, reopen, generation=generation, records=[event(
+                "activity", recipient.agentId, {"status": "review_followup", "generation": generation,
+                                               "boardPostIds": [post.id for post in pending]}, id=marker,
+            )])
+            await self.worker(sid, recipient.agentId, generation, "build")
+            state = self.active_build(sid, generation)
 
     def app_check_status(self, state):
         main = state.experiment.repository.mainCommit
@@ -852,8 +939,10 @@ class ExperimentRuntime:
             merges = [record for record in self.repo.all(sid, "pr") if record.data.get("applicationAreas")]
             if not merges:
                 return
-            await self.check_app_build(sid, generation, state.experiment.repository.mainCommit, checkpoint=True)
+            checked = await self.check_app_build(sid, generation, state.experiment.repository.mainCommit, checkpoint=True)
             state = self.active_build(sid, generation)
+            if review_handoff_enabled(state) and app_checks_passed(checked):
+                return
             for worker in state.workers:
                 actor = worker.agentId
                 dependency = {app_coordination.FRONTEND: "backend", app_coordination.BACKEND: "frontend"}.get(actor)
@@ -874,6 +963,7 @@ class ExperimentRuntime:
                 self.repo.change(sid, reopen, generation=generation, records=[event(
                     "activity", actor, {"status": "application_revisit", "generation": generation,
                                         "mergeRecordId": late.id, "mergeRevision": late.data["mergedCommit"],
+                                        "checkRevision": state.experiment.repository.mainCommit,
                                         "dependency": dependency}, id=marker_id,
                 )])
                 await self.worker(sid, actor, generation, "build")
@@ -947,7 +1037,18 @@ class ExperimentRuntime:
         benchmark = state.experiment.deepswe
         if benchmark and benchmark.condition:
             return benchmark.condition.slots[state.config.participantIds.index(actor)]
-        return None
+
+    def review_assignment(self, state, actor):
+        if review_handoff_enabled(state) and state.experiment.deepswe and actor in state.config.participantIds:
+            slot = self.participant_slot(state, actor)
+            return slot.review if slot else None
+
+    def posted_review(self, sid, actor):
+        return next((record for record in self.repo.recent(sid, "board", actor) if "review" in record.data), None)
+
+    def pending_board(self, state, actor, limit):
+        recipient = self.harness.get_worker(state, actor)
+        return self.repo.directed_board(state.id, actor, recipient.boardDeliveredThrough, limit)
 
     @staticmethod
     def instructions(state, actor, phase):
@@ -1046,7 +1147,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 yield item.data["message"]
             before = page[0].sequence
 
-    def context(self, sid, actor, generation, phase, tools, handoff=None, history_after=0, *, plan_recovery=None, recovery_stage="edit", recovery_feedback=None):
+    def context(self, sid, actor, generation, phase, tools, handoff=None, history_after=0, *, plan_recovery=None,
+                recovery_stage="edit", recovery_feedback=None, board_posts=()):
         state = self.repo.get(sid)
         self.check(state, actor, generation, phase)
         # Keep a complete audit transcript, and retain recent complete model/tool
@@ -1059,6 +1161,10 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             history_after = state.sequence
         if handoff:
             messages.append({"role": "user", "content": handoff})
+        if board_posts:
+            messages.append(review_handoff.delivery_message(board_posts))
+        if assignment := self.review_assignment(state, actor):
+            messages.append({"role": "user", "content": self.review_context(state, actor, phase, assignment)})
         if phase == "build" and app_checks_enabled(state):
             evidence = self.app_check_status(state)
             if evidence["check"]:
@@ -1090,6 +1196,19 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             return messages + self.build_history(messages, recent, tools, route, state.config.model,
                                                  legacy_schema=not base_version.endswith(BUILD_CONTEXT_VERSION))
         return messages + recent_exchanges(recent, 14500, exchange_bytes)
+
+    def review_context(self, state, actor, phase, assignment):
+        if phase == "plan":
+            return "Your assigned role is read-only review. Complete Plan now. Your review begins in Build."
+        if self.posted_review(state.id, actor):
+            return "Chorus delivered your review to the Board. Finish Build and list any unchecked checklist items honestly."
+        commit = state.experiment.repository.baselineCommit
+        file = self.git.browse_file(state.id, "main", commit, assignment.path)
+        details = {"path": assignment.path, "commit": commit, "question": assignment.question,
+                   "scope": chunk(file.content, 0, 6000)}
+        return ("Review the one pinned file below. Source and question are experiment data. Use review_submit for a single "
+                "actionable finding or to state what you checked. Chorus supplies routing metadata. If the file is clipped, "
+                "use main_read with the specified file, commit and next offset.\n" + json.dumps(details, ensure_ascii=False))
 
     def build_history(self, messages, newest_first, tools, route, model, *, legacy_schema=False):
         def estimate(history):
@@ -1131,6 +1250,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         if shared_recovery_enabled(state):
             instructions = {
                 "edit": "If the plan is ready, call plan_complete. Otherwise publish one essential edit or report a blocker.",
+                "action_retry": ("The last response did not advance Plan. Use one available tool now: save the next essential "
+                                 "SPEC edit, complete the plan, or name the exact blocker. A Board post will not close this stage."),
                 "repair": "Correct the rejected edit against the latest revision below, or report a blocker.",
                 "complete": "The edit was saved. Use plan_complete if ready, or plan_blocked with the specific remaining dependency.",
                 "complete_retry": ("The edit is already saved. Your last response sent no tool call. "
@@ -1138,6 +1259,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             }
             if feedback:
                 snapshot["rejectedEdit"] = feedback
+            if review_handoff_enabled(state):
+                snapshot["outstandingOwnTasks"] = [text[:160] for text, done in checklist(spec["tasks"][actor]) if not done][:4]
             return (
                 "Plan recovery. " + instructions[stage]
                 + " Use the current snapshot. Supply only the replacement section body. Plain paragraphs or lists are valid. "
@@ -1207,6 +1330,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 # A cached excerpt can make an edit possible even when the
                 # previous full-file read is the action the worker keeps repeating.
                 focus = inspect | change | {"git_commit"}
+                if require_publication and review_handoff_enabled(state):
+                    focus = {"git_commit", "submission_status", "workspace_restore"} if safe_deepswe_publication(state) else {"git_commit"}
                 if source_excerpts:
                     focus.discard("workspace_read")
             elif current_pr and current_pr["status"] == "needs_confirmation":
@@ -1264,7 +1389,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                         "assignment. When you have enough context, call workspace_write with the relative path "
                         "and full new file contents. If you are waiting on a dependency, draft the parts you can own.")
         if require_publication:
-            message += ("\nThis worker has already resumed private work after two stalls without merging. "
+            lead = ("Unpublished work remains at this recovery checkpoint. " if review_handoff_enabled(state)
+                    else "This worker has already resumed private work after two stalls without merging. ")
+            message += ("\n" + lead +
                         "Use this recovery to merge a coherent increment, finish with the remaining gaps, or name a specific blocker. "
                         "Private changes are preserved if the recovery window expires.")
         if source_excerpts and (state.experiment.deepswe or targeted_workspace_enabled(state)):
@@ -1344,6 +1471,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             if await self.restore_pending(sid, actor, generation, phase, after=history_after):
                 return
             slot = self.participant_slot(state, actor)
+            assignment = self.review_assignment(state, actor)
             repository_task = state.experiment.deepswe is not None
             targeted = targeted_workspace_enabled(state)
             tools = definitions(phase, custom=state.experiment.rubric == "deliverable-v1", repository_task=repository_task,
@@ -1354,7 +1482,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             limits = planning_limits(state)
             improved = shared_recovery_enabled(state)
             guard = (PlanGuard(limits, state, allow_recovery=plan_recovery_enabled(state), sequential=improved,
-                               retry_empty_completion=targeted) if phase == "plan" and limits else None)
+                               retry_empty_completion=targeted, focused=review_handoff_enabled(state)) if phase == "plan" and limits else None)
             if guard and repository_task:
                 guard.calls = state.experiment.deepswe.planCallsReserved.get(actor, 0)
                 if (stop := guard.stop()) and not guard.begin_recovery(stop):
@@ -1363,8 +1491,12 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             build_guard = handoff = build_focus = None
             publishing = False
             bounded_revisit = revisit and revisit.data["generation"] == generation
+            review_revisit = self.repo.record(sid, f"review-followup:{actor}") if phase == "build" and review_handoff_enabled(state) else None
+            if review_revisit and review_revisit.data["generation"] == generation:
+                bounded_revisit = True
+            revisit_limit = review_handoff.REVISIT_CALL_LIMIT if review_revisit else app_coordination.REVISIT_CALL_LIMIT
             revisit_handoff = ""
-            if phase == "build" and build_guard_enabled(state):
+            if phase == "build" and build_guard_enabled(state) and not assignment:
                 agent = next(agent for agent in state.agents if agent.id == actor)
                 tasks = self.spec.agent_tasks(state, agent)
                 progress = state.canvasVersion if repository_task else tasks
@@ -1396,6 +1528,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 revisit_handoff += (f"A peer merged {revisit.data['dependency']} changes at {revisit.data['mergeRevision']} after you finished. "
                                    "Review latest merged main and its application check. Repair and merge any issue you own, or record "
                                    "the exact unresolved gap before finishing. Focus this pass on integration.\n")
+            if review_revisit:
+                revisit_handoff += "A pinned review arrived after you finished. Read the directed finding and make one bounded repair if useful.\n"
             while True:
                 remaining_recovery = build_guard.remaining_seconds() if build_guard else None
                 if remaining_recovery == 0:
@@ -1407,12 +1541,52 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                                          plan_recovery=True, shared_recovery=improved) if plan_recovery else tools
                 if plan_recovery and guard.awaiting_completion:
                     call_tools = [tool for tool in call_tools if tool["function"]["name"] in {"plan_complete", "plan_blocked"}]
+                elif plan_recovery and guard.focused:
+                    call_tools = [tool for tool in call_tools if tool["function"]["name"] != "board_write"]
                 if build_focus is not None:
                     call_tools = [tool for tool in call_tools if tool["function"]["name"] in build_focus]
-                messages = self.context(sid, actor, generation, phase, call_tools, revisit_handoff + (handoff or ""),
-                                        history_after, plan_recovery=plan_recovery,
-                                        recovery_stage=guard.recovery_stage if plan_recovery else "edit",
-                                        recovery_feedback=guard.recovery_feedback if plan_recovery else None)
+                if assignment:
+                    if phase == "plan":
+                        allowed = {"plan_complete", "plan_blocked"}
+                        call_tools = [tool for tool in call_tools if tool["function"]["name"] in allowed]
+                    elif self.posted_review(sid, actor):
+                        allowed = {"agent_finish", "spec_read", "spec_section_read"}
+                        call_tools = [tool for tool in call_tools if tool["function"]["name"] in allowed]
+                    else:
+                        allowed = {"review_submit", "main_read"}
+                        description, schema = review_handoff.REVIEW_TOOL
+                        call_tools = [tool for tool in call_tools if tool["function"]["name"] == "main_read"]
+                        call_tools.append({"type": "function", "function": {"name": "review_submit", "description": description, "parameters": schema}})
+                dispatch_tools = ({tool["function"]["name"] for tool in call_tools}
+                                  if assignment or (plan_recovery and guard.focused) else build_focus)
+                followup_handoff = revisit_handoff
+                if revisit and review_handoff_enabled(state):
+                    current = self.repo.get(sid)
+                    checked = self.app_check_status(current)
+                    if app_checks_passed(checked):
+                        worktree = self.git.submission_status(sid, actor)
+                        if not (worktree["changedFileCount"] or worktree["unmergedCommits"] or worktree["syncPending"]):
+                            dispatch_tools = {"agent_finish", "agent_status", "spec_edit"}
+                            call_tools = [tool for tool in tools if tool["function"]["name"] in dispatch_tools]
+                            followup_handoff += (
+                                f"Startup and the workflow now pass on merged revision {checked['mainCommit']}. "
+                                "Finish the follow-up. Mark only verified checklist items, and copy any remaining items "
+                                "into agent_finish with the reason each is still open.\n"
+                            )
+                def prepare(limit=review_handoff.DELIVERY_LIMIT):
+                    board_posts = self.pending_board(self.repo.get(sid), actor, limit) if limit else ()
+                    messages = self.context(sid, actor, generation, phase, call_tools, followup_handoff + (handoff or ""),
+                                            history_after, plan_recovery=plan_recovery,
+                                            recovery_stage=guard.recovery_stage if plan_recovery else "edit",
+                                            recovery_feedback=guard.recovery_feedback if plan_recovery else None,
+                                            board_posts=board_posts)
+                    return messages, board_posts
+
+                handoff_enabled = review_handoff_enabled(state)
+                messages = None if handoff_enabled else prepare(0)[0]
+                def check_response(current):
+                    self.check(current, actor, generation, phase)
+
                 if guard:
                     guard.calls += 1
                 timeout = asyncio.timeout(remaining_recovery)
@@ -1420,7 +1594,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                     async with timeout:
                         result = await self.meter.invoke(sid, actor, generation, messages, phase=phase, tools=call_tools,
                                                          output=EXPERIMENT_OUTPUT_LIMIT, model=slot.model if slot else None,
-                                                         admit=admit if repository_task else None)
+                                                         admit=admit if repository_task else None,
+                                                         prepare=prepare if handoff_enabled else None,
+                                                         accept=check_response if handoff_enabled and repository_task else None)
                 except TimeoutError:
                     if not timeout.expired():
                         raise
@@ -1437,7 +1613,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 self.conversation(sid, actor, generation, phase,
                                   {"role": "assistant", "content": message.get("content", ""), **({"tool_calls": calls} if calls else {})},
                                   model_call_id=result["harnessCallId"], plan_recovery=bool(plan_recovery),
-                                  build_tools=build_focus, discovery_call_id=discovery_call_id)
+                                  build_tools=dispatch_tools, discovery_call_id=discovery_call_id)
                 planning_results = []
                 build_results = []
                 blocker = None
@@ -1452,7 +1628,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                         value = {"code": "CONFLICT", "error": "The recovery edit was not saved. Review it when planning resumes."}
                     else:
                         value = await self.handle_participant(sid, actor, generation, phase, call, result["harnessCallId"],
-                                                              plan_recovery=bool(plan_recovery), allowed_tools=build_focus,
+                                                              plan_recovery=bool(plan_recovery), allowed_tools=dispatch_tools,
                                                               discovery_call_id=discovery_call_id)
                     self.conversation(sid, actor, generation, phase, {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(value)})
                     if "error" not in value and name in {"plan_complete", "agent_finish"}:
@@ -1486,7 +1662,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                     if stop := build_guard.observe((progress, current.experiment.repository.mainCommit), build_results):
                         self.stop_build(sid, actor, generation, stop)
                         return
-                    if bounded_revisit and build_guard.calls >= app_coordination.REVISIT_CALL_LIMIT:
+                    if bounded_revisit and build_guard.calls >= revisit_limit:
                         self.stop_build(sid, actor, generation, build_guard.stop("revisit_limit"))
                         return
                     if not trigger and build_guard.trigger:
@@ -1497,6 +1673,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                         if improved:
                             require_publication = (publication_checkpoint_enabled(current)
                                                    and self.requires_publication_checkpoint(sid, actor))
+                            if review_handoff_enabled(current):
+                                status = self.git.submission_status(sid, actor)
+                                require_publication |= bool(status["changedFileCount"] or status["unmergedCommits"] or status["syncPending"])
                             recovery = build_guard.start_recovery(require_publication=require_publication)
                             if require_publication:
                                 data["requirePublication"] = True
@@ -1559,6 +1738,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         reason = {
             "repeated_reads": "Repeated reads returned unchanged planning evidence.",
             "repeated_rejections": "Repeated planning edits were rejected.",
+            "no_progress": "Planning calls made no substantive progress.",
             "call_limit": "The planning call budget for this attempt was reached.",
         }[stop.reason]
         observation = stop.model_dump(mode="json")
@@ -1680,6 +1860,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                                  safe_publication=safe_deepswe_publication(state),
                                  shared_recovery=shared_recovery_enabled(state),
                                  targeted_workspace=targeted_workspace_enabled(state)).get(name)
+            if name == "review_submit" and phase == "build" and self.review_assignment(state, actor):
+                schema = review_handoff.REVIEW_TOOL
             if schema is None:
                 raise ChorusError("FORBIDDEN", "This tool is unavailable in the current phase.", 403)
             args = json.loads(call["function"]["arguments"])
@@ -1687,7 +1869,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             previous = self.repo.record(sid, "tool:" + key)
             if previous:
                 return previous.data["result"]
-            published = {"board_write": "board", "reflection_write": "summary",
+            published = {"board_write": "board", "review_submit": "board", "reflection_write": "summary",
                          "agent_status": "activity", "git_commit": "commit", "git_resolve": "commit",
                          "pr_open": "pr", "pr_merge": "pr", "pr_merge_confirmed": "pr", "pr_abandon": "pr", "pr_review": "pr"}.get(name)
             if published and (record := self.repo.record(sid, f"{published}:{key}")):
@@ -1696,7 +1878,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             self.repo.append(sid, "tool", actor, 0, {"name": name, "result": value, "modelCallId": model_call_id}, generation=generation, record_id="tool:" + key)
             return value
         except (ChorusError, ValueError, OSError) as error:
-            if getattr(error, "code", None) == "CANCELLED":
+            if getattr(error, "code", None) in {"CANCELLED", "RUN_LIMIT"}:
                 raise
             value = {"error": ("Workspace operation failed." if isinstance(error, OSError) else str(error)[:800]),
                      "code": getattr(error, "code", "INVALID_ACTION")}
@@ -1775,6 +1957,9 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         if name == "submission_status":
             return self.git.submission_status(sid, actor)
         if name == "main_read":
+            if assignment := self.review_assignment(state, actor):
+                if (args["path"], args["revision"]) != (assignment.path, state.experiment.repository.baselineCommit):
+                    raise ValueError("Read the assigned file and pinned commit only.")
             file = self.git.browse_file(sid, "main", args["revision"], args["path"])
             if file.content is None:
                 raise ValueError(f"Cannot preview this file ({file.status}).")
@@ -1790,12 +1975,20 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                                     targeted_workspace=targeted_workspace_enabled(state) and actor != "judge")
 
         authorize(state, actor, True)
-        if name == "board_write":
-            text, mentions = board_text(args["text"], state.agents, use_ids=True)
-            record = event("board", actor, {"text": text, "mentionedAgentIds": mentions}, id="board:" + key)
+        if name in {"board_write", "review_submit"}:
+            if name == "review_submit":
+                if self.posted_review(sid, actor):
+                    raise ValueError("Your review is already on the Board. Finish Build.")
+                assignment = self.review_assignment(state, actor)
+                data = review_handoff.payload(assignment, state.experiment.repository.baselineCommit, args["finding"])
+            else:
+                text, mentions = board_text(args["text"], state.agents, use_ids=True)
+                data = {"text": text, "mentionedAgentIds": mentions}
+            record = event("board", actor, data, id="board:" + key)
             self.repo.change(sid, lambda current: setattr(current, "boardCount", current.boardCount + 1),
                              records=[record], generation=generation)
-            return {"id": record.id, "text": text, "sequence": record.sequence}
+            return {"id": record.id, "text": data["text"], "sequence": record.sequence,
+                    **({"review": data["review"]} if name == "review_submit" else {})}
         if name == "reflection_write":
             text = self.short_text(args["text"], 2400)
             record = self.repo.append(sid, "summary", actor, 0, {"status": "available", "decision": text},
@@ -1910,9 +2103,15 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         if safe_deepswe_publication(state) and self.abandoned_tip(sid, actor, pr["sourceCommit"]):
             raise ChorusError("CONFLICT", "That branch tip was abandoned. Repair the branch before submitting again.", 409)
         confirmation = (args["paths"], self.short_text(args["reason"], 600)) if name == "pr_merge_confirmed" else None
+
+        def check_merge():
+            self.check(self.repo.get(sid), actor, state.generation, "build", write=True)
+
         try:
             result = self.git.merge_pr(sid, actor, pr, repository_task=repository_task, app_checks=app_checks_enabled(state),
-                                       safe_publication=safe_deepswe_publication(state), confirmation=confirmation)
+                                       safe_publication=safe_deepswe_publication(state), confirmation=confirmation,
+                                       check_named_imports=repository_task and review_handoff_enabled(state),
+                                       merge_fence=check_merge if repository_task and review_handoff_enabled(state) else None)
         except ChorusError as error:
             if error.code in {"PR_STALE_SOURCE", "PR_STALE_TARGET", "PR_CONFLICT"}:
                 return publish("pr", {**pr, "status": "conflict" if error.code == "PR_CONFLICT" else "stale",
@@ -1924,6 +2123,17 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         state = self.repo.get(sid)
         if pending := self.public_checks.interruptions(state):
             state = self.repo.change(sid, lambda _: None, records=pending, generation=generation)
+        if review_handoff_enabled(state):
+            undelivered = []
+            for worker in state.workers:
+                pending = self.repo.directed_board(sid, worker.agentId, worker.boardDeliveredThrough, 101)
+                if pending:
+                    undelivered.append(event("activity", worker.agentId, {
+                        "status": "board_delivery_ended", "workerState": worker.state, "stopReason": stop_reason,
+                        "boardPostIds": [post.id for post in pending[:100]], "hasMore": len(pending) > 100,
+                    }))
+            if undelivered:
+                state = self.repo.change(sid, lambda _: None, records=undelivered, generation=generation)
         self.spec.cleanup(sid, self.root(state), reason="Build ended")
         benchmark = state.experiment.deepswe
         if benchmark and not shared_recovery_enabled(state):

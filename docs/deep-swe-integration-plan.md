@@ -1,6 +1,6 @@
 # Run DeepSWE with Chorus
 
-The source launcher supports locally pinned tasks, configurable participant slots, and repeated campaigns on a selected task. The six-agent setup is the default. An empty-body API request selects the default task and fixed team. New configured runs use `deepswe-v7` with saved guidance, per-worker model selections, bounded Plan and Build recovery, and protected publication. Campaign manifests, trial links, and grades persist in SQLite.
+The source launcher supports locally pinned tasks, configurable participant slots, and repeated campaigns on a selected task. The six-agent setup is the default. An empty-body API request selects the default task and fixed team. New Chorus-managed trials use DeepSWE v14. The engine saves guidance, per-worker model selections, and any review assignments. Campaign manifests, trial links, and grades persist in SQLite.
 
 ## What the researcher sees
 
@@ -18,13 +18,15 @@ Run the upstream reference and empty controls without model calls. Run the patch
 
 Chorus records the task revision, image and base pins, effective models and team, call and time limits, submitted Git tree and patch digest, and grading result. Each trial starts from a fresh copy of the pinned base. The agents edit through Chorus tools, and Pier grades the frozen patch in an isolated verifier. Keep hidden tests and reference patches outside agent worktrees. [Integration architecture](chorus-architecture.md)
 
-Reaching the shared call limit stops new calls. Calls already admitted may publish before the solving deadline. In v7, each planner gets at most 64 calls and at most an equal share of half the shared ceiling, with a one-call minimum. The final call is reserved for recovery when the worker has at least two calls. Twelve repeated reads can trigger it sooner. Finished peers keep their completions. If Plan remains incomplete after a guard stop, Chorus records `plan_stalled` and grades frozen main. A worker that stalls in Build gets focused recovery within the same solving limits. If Build recovery stalls, Chorus records the worker's stop and lets peers continue.
+Reaching the shared call limit stops new calls. In v14, Chorus checks the persisted solving deadline at call admission, response acceptance, and merge. Verification uses the last eligible `main` revision. A stalled planner gets a bounded recovery window to edit the plan, complete Plan, or name a blocker. Finished peers keep their completions. If Plan remains incomplete after recovery, Chorus records `plan_stalled` and grades frozen `main`. A worker that stalls in Build gets focused recovery within the same solving limits. Saved trials keep their pinned recovery behavior. [Recovery and version details](chorus-architecture.md#shared-recovery-and-build-feedback)
 
 Workers can restore a tracked file from an exact commit on their branch or main. Deleting a tracked regular file, emptying a nonempty file, or shrinking a file to a quarter of its original size while removing at least 512 bytes requires explicit merge confirmation. An exact-content rename is handled as a rename. Workers can abandon an unsafe PR for their current branch tip and finish with the branch preserved for inspection. The verifier grades the integrated `main` patch. A retry grades the same patch with the saved task and verifier pins. Known verification failures may include a sanitized phase and category. [Grading adapter](../chorus/harness/deepswe.py)
 
 ## Configure and compare campaigns
 
 The empty-body create endpoint uses the original roster, default model, 120-call limit, and 30-minute solving window. A configured request can select a task, participant slots, a default model, per-worker model overrides, and shared limits. Each worker has a separate worktree and can use neutral guidance, a role alone, or a full profile. [API reference](chorus-manual.md#8-cli-http-api-and-sdk-reference)
+
+Expand a worker row and select **Review a pinned file** to assign a read-only review. Choose another worker as the recipient and enter a repository-relative path and a question. During Build the reviewer submits one finding from the starting revision. Chorus records the path, commit, and recipient on the Board. If the recipient already finished, Chorus can reopen that worker once within the existing call and time limits.
 
 The saved campaign manifest identifies the task and verifier pins, conditions, repeat count, and ordering seed. Trials run in seeded repeat blocks. Closing the browser leaves the campaign running. Reopen it from **Saved campaigns** to inspect the results, repeat the campaign, or export the report. [Campaign walkthrough](chorus-manual.md#6-run-and-compare-deepswe-trials)
 
