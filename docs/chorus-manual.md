@@ -278,6 +278,7 @@ From the home page select **DeepSWE**, choose a task and change the team, models
 | Control | Meaning |
 | --- | --- |
 | Team model | Default model for slots without their own override |
+| Reasoning effort | Optional condition or per-slot effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | Slot | A distinct worker ID and Git worktree, even when profiles are identical |
 | `neutral` guidance | General instructions with no selected role profile |
 | `role` guidance | Selected role name and general worker guidance |
@@ -568,7 +569,7 @@ The workspace runs as UID 1000 with a read-only base image, a 192-process limit,
 
 Next.js serves the home, archive, and DeepSWE report pages. The app's transport proxy maps `/api/chorus/v2/...` to `/api/v2/...` and passes through streaming bodies. The canonical client and shared views live in `sdk/`. Generated copies under `web/lib/api/chorus/` connect the integrated UI to the same contracts. The SDK validates response shapes and errors. Nanoville is a separate consumer with an explicit SDK export path. [Web entry](../web/app/page.tsx) · [Transport proxy](../web/app/api/chorus/%5B...path%5D/route.ts) · [Canonical client](../sdk/harness-client.ts) · [Contract generator](../scripts/export_contracts.py)
 
-Legacy v1 sessions use `SessionService` and the older catalogs, generation logic and journal model. They remain readable through the archive and API. Production writes are disabled by default. The current harness preserves older record shapes, version metadata, and supported legacy judge or verifier reads. Preset experiments use the `experiment-v4` family, custom deliverables use `experiment-v5-custom`, generated teams use `experiment-v6-generated-team`, and DeepSWE uses its own fixed-team and configurable `deepswe-v5` variants. Check the saved `engineVersion` and `promptVersion` when interpreting a run. [Legacy routes](../chorus/routers/api.py) · [Historical architecture](archive/architecture-v1.md) · [Release notes](harness-release-notes.md)
+Legacy v1 sessions use `SessionService` and the older catalogs, generation logic and journal model. They remain readable through the archive and API. Production writes are disabled by default. The current harness preserves older record shapes, version metadata, and supported legacy judge or verifier reads. Preset experiments use the `experiment-v4` family, custom deliverables use `experiment-v5-custom`, generated teams use `experiment-v6-generated-team`, and DeepSWE uses its own fixed-team and configurable `deepswe-v5` through `deepswe-v15` variants. Check the saved `engineVersion` and `promptVersion` when interpreting a run. [Legacy routes](../chorus/routers/api.py) · [Historical architecture](archive/architecture-v1.md) · [Release notes](harness-release-notes.md)
 
 
 ## 8. CLI, HTTP API, and SDK reference

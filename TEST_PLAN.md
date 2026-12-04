@@ -18,7 +18,7 @@ The check command prepares public, hash-verified tiktoken encoding data in ignor
 
 - Engine state, task phases, tool permissions, saved records and recovery.
 - Cancellation, duplicate operations, leases and late publication.
-- DeepSWE solving deadlines, v13 campaign resume, directed review delivery and late builder follow-up, and merge confirmation when TypeScript imports would break.
+- DeepSWE solving deadlines, v13/v14 campaign resume, directed review delivery and late builder follow-up, merge confirmation when TypeScript imports would break, and v15 Tier 1 context, reasoning-effort, workspace-tool, auto-sync merge, and deadline-warning regressions.
 - Provider routing, errors, token/cost reporting and unknown values using fake transports.
 - Deterministic benchmark answers and frozen model judging.
 - Git workspaces, conflicts, starter safety and missing-template API errors.
