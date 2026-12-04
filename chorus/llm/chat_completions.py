@@ -11,10 +11,24 @@ from typing import Any
 import httpx
 
 from chorus import PROMPT_VERSION
+from chorus.llm.openai import gpt6_input_estimate
 from chorus.llm.structured import strict_schema, unwrap_result
 from chorus.llm.usage import details as usage_details
 from chorus.llm.transport import CALL_TIMEOUT, assert_budget, input_estimate, logger, tool_input_format
 from chorus.services.errors import ChorusError
+
+CLOUD_CONTEXT_TOKENS = 128_000
+TRANSIENT_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
+
+
+def assert_cloud_budget(
+    messages: list[dict[str, str]], completion_allowance: int, *, format: dict[str, Any] | None = None
+) -> None:
+    if gpt6_input_estimate(messages, format) + completion_allowance > CLOUD_CONTEXT_TOKENS:
+        raise ChorusError(
+            "CONTEXT_LIMIT",
+            "This request exceeds Chorus's cloud input budget for the selected model.",
+        )
 
 
 def request_error(status: int, provider: str, key_variable: str) -> ChorusError:
@@ -136,10 +150,12 @@ class ChatCompletionsTransport:
     extra_headers: dict[str, str] = {}
     token_limit_field = "max_completion_tokens"
 
-    def reasoning_allowance(self, model: str) -> int:
+    def reasoning_allowance(self, model: str, reasoning_effort: str | None = None) -> int:
         return 0
 
-    def request_options(self, model: str, phase: str, requires_parameters: bool) -> dict[str, Any]:
+    def request_options(
+        self, model: str, phase: str, requires_parameters: bool, reasoning_effort: str | None = None
+    ) -> dict[str, Any]:
         return {}
 
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
@@ -169,14 +185,24 @@ class ChatCompletionsTransport:
         attempt: int = 1,
         run_id: str = "",
         tools: list[dict] | None = None,
+        reasoning_effort: str | None = None,
+        parallel_tool_calls: bool = False,
+        token_budget: bool = False,
+        max_retries: int = 0,
+        **_: Any,
     ) -> dict[str, Any]:
         key = self.require_key()
-        reasoning_allowance = self.reasoning_allowance(model)
+        reasoning_allowance = self.reasoning_allowance(model, reasoning_effort)
         completion_allowance = output + reasoning_allowance
         schema = strict_schema(format) if format is not None else None
-        assert_budget(
-            messages, completion_allowance, format=tool_input_format(tools, format) if tools else schema
-        )
+        budget_format = tool_input_format(tools, format) if tools else schema
+        if token_budget or reasoning_effort is not None:
+            estimated_input = gpt6_input_estimate(messages, budget_format)
+            if estimated_input + output <= CLOUD_CONTEXT_TOKENS < estimated_input + completion_allowance:
+                completion_allowance = max(output, CLOUD_CONTEXT_TOKENS - estimated_input)
+            assert_cloud_budget(messages, completion_allowance, format=budget_format)
+        else:
+            assert_budget(messages, completion_allowance, format=budget_format)
         started, outcome = time.monotonic(), "success"
         result: dict[str, Any] = {}
         payload = {
@@ -184,10 +210,12 @@ class ChatCompletionsTransport:
             "messages": messages,
             self.token_limit_field: completion_allowance,
             "stream": False,
-            **self.request_options(model, phase, bool(tools) or schema is not None),
+            **self.request_options(
+                model, phase, bool(tools) or schema is not None, reasoning_effort=reasoning_effort
+            ),
         }
         if tools:
-            payload["tools"], payload["parallel_tool_calls"] = tools, False
+            payload["tools"], payload["parallel_tool_calls"] = tools, parallel_tool_calls
         if schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -195,28 +223,38 @@ class ChatCompletionsTransport:
             }
         headers = {"Authorization": f"Bearer {key}", **self.extra_headers}
         try:
-            async with (
-                asyncio.timeout(CALL_TIMEOUT),
-                httpx.AsyncClient(timeout=CALL_TIMEOUT, transport=self.http_transport) as client,
-            ):
-                response = await client.post(self.endpoint, headers=headers, json=payload)
-            if not response.is_success:
-                raise request_error(response.status_code, self.provider, self.key_variable)
-            try:
-                raw = response.json()
-            except ValueError as error:
-                raise ChorusError(
-                    "INVALID_MODEL_RESPONSE", f"{self.provider} returned unreadable JSON."
-                ) from error
-            result = normalize_response(
-                raw,
-                schema is not None,
-                bool(tools),
-                provider=self.provider,
-                route=self.route,
-                key_variable=self.key_variable,
-            )
-            return result
+            for retry in range(max_retries + 1):
+                try:
+                    async with (
+                        asyncio.timeout(CALL_TIMEOUT),
+                        httpx.AsyncClient(timeout=CALL_TIMEOUT, transport=self.http_transport) as client,
+                    ):
+                        response = await client.post(self.endpoint, headers=headers, json=payload)
+                    if not response.is_success:
+                        if retry < max_retries and response.status_code in TRANSIENT_HTTP_STATUSES:
+                            await asyncio.sleep(min(4.0, 1.0 * (2 ** retry)))
+                            continue
+                        raise request_error(response.status_code, self.provider, self.key_variable)
+                    try:
+                        raw = response.json()
+                    except ValueError as error:
+                        raise ChorusError(
+                            "INVALID_MODEL_RESPONSE", f"{self.provider} returned unreadable JSON."
+                        ) from error
+                    result = normalize_response(
+                        raw,
+                        schema is not None,
+                        bool(tools),
+                        provider=self.provider,
+                        route=self.route,
+                        key_variable=self.key_variable,
+                    )
+                    return result
+                except (TimeoutError, httpx.TimeoutException, httpx.HTTPError):
+                    if retry < max_retries:
+                        await asyncio.sleep(min(4.0, 1.0 * (2 ** retry)))
+                        continue
+                    raise
         except (TimeoutError, httpx.TimeoutException) as error:
             outcome = "TIMEOUT"
             raise ChorusError("TIMEOUT", f"{self.provider} took too long. Resume to retry.") from error

@@ -10,6 +10,7 @@ from chorus.llm.model_ids import DEEPSEEK_FLASH
 
 CUSTOM_PROBLEM_ID = "other"
 CUSTOM_STATEMENT_MAX_BYTES = 12_000
+ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 
 
 class Model(BaseModel):
@@ -115,6 +116,7 @@ class HarnessConfig(Model):
     adversaryIds: list[str] = Field(default_factory=list, max_length=50)
     model: str = DEEPSEEK_FLASH
     judgeModel: str | None = None
+    reasoningEffort: ReasoningEffort | None = Field(default=None, exclude_if=lambda value: value is None)
     maxTurnsPerAgent: int = Field(default=10, ge=1, le=100)
     judgeEnabled: bool = False
     maxCallsPerTurn: int = Field(default=8, ge=2, le=16)
@@ -250,6 +252,7 @@ class ExperimentConfig(ExperimentBrief):
     participantIds: list[str] = Field(min_length=1, max_length=15)
     model: str = DEEPSEEK_FLASH
     judgeModel: str | None = None
+    reasoningEffort: ReasoningEffort | None = Field(default=None, exclude_if=lambda value: value is None)
     teamGenerationId: str | None = Field(default=None, max_length=36)
     publicChecks: CheckDigest | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -458,6 +461,7 @@ class DeepSWESlot(Model):
     guidance: Literal["neutral", "role", "full"]
     profileId: str | None = None
     model: str | None = None
+    reasoningEffort: ReasoningEffort | None = Field(default=None, exclude_if=lambda value: value is None)
     review: DeepSWEReviewAssignment | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -473,6 +477,7 @@ class DeepSWECondition(Model):
     slots: list[DeepSWESlot] = Field(min_length=1, max_length=15)
     callLimit: int | None = Field(ge=1, le=10000)
     solvingSeconds: int = Field(ge=1, le=86400)
+    reasoningEffort: ReasoningEffort | None = Field(default=None, exclude_if=lambda value: value is None)
     publicChecks: CheckDigest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")

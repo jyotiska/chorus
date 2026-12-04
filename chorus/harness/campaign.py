@@ -115,7 +115,8 @@ class Campaigns:
 
         selected = select_condition(candidate, candidate_name)
         reference = select_condition(baseline, baseline_name)
-        changed = [label for field, label in (("model", "Team model"), ("slots", "Worker profiles or models"),
+        changed = [label for field, label in (("model", "Team model"), ("reasoningEffort", "Reasoning effort"),
+                                               ("slots", "Worker profiles or models"),
                                                ("callLimit", "Call limit"), ("solvingSeconds", "Solving deadline"),
                                                ("publicChecks", "Public checks"))
                    if getattr(selected, field) != getattr(reference, field)]
@@ -184,6 +185,7 @@ class Campaigns:
             profile = await checked_profile(manifest.task)
             if (data["engineVersion"], data["promptVersion"]) not in {
                 (deepswe.TEAM_VERSION, deepswe.TEAM_PROMPT),
+                (deepswe.REVIEW_HANDOFF_TEAM_VERSION, deepswe.REVIEW_HANDOFF_TEAM_PROMPT),
                 (deepswe.CHECKPOINT_TEAM_VERSION, deepswe.CHECKPOINT_TEAM_PROMPT),
                 (deepswe.PREVIOUS_TEAM_VERSION, deepswe.PREVIOUS_TEAM_PROMPT),
                 (deepswe.SHARED_RECOVERY_TEAM_VERSION, deepswe.SHARED_RECOVERY_TEAM_PROMPT),

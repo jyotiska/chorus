@@ -213,6 +213,7 @@ export type Participantids2 = string[];
 export type Adversaryids1 = string[];
 export type Model2 = string;
 export type Judgemodel = string | null;
+export type Reasoningeffort = ("none" | "low" | "medium" | "high" | "xhigh" | "max") | null;
 export type Maxturnsperagent = number;
 export type Judgeenabled1 = boolean;
 export type Maxcallsperturn = number;
@@ -423,6 +424,7 @@ export type Model3 = string;
 export type Guidance = "neutral" | "role" | "full";
 export type Profileid = string | null;
 export type Model4 = string | null;
+export type Reasoningeffort1 = ("none" | "low" | "medium" | "high" | "xhigh" | "max") | null;
 export type Recipientslot = number;
 export type Path3 = string;
 export type Question = string;
@@ -433,6 +435,7 @@ export type Question = string;
 export type Slots = DeepSWESlot[];
 export type Calllimit = number | null;
 export type Solvingseconds = number;
+export type Reasoningeffort2 = ("none" | "low" | "medium" | "high" | "xhigh" | "max") | null;
 export type Publicchecks1 = string | null;
 export type Id11 = string;
 export type Datasetcommit = string;
@@ -531,6 +534,7 @@ export type Customstatement = string | null;
 export type Participantids3 = string[];
 export type Model5 = string;
 export type Judgemodel1 = string | null;
+export type Reasoningeffort3 = ("none" | "low" | "medium" | "high" | "xhigh" | "max") | null;
 export type Teamgenerationid = string | null;
 export type Publicchecks2 = string | null;
 export type Id14 = string;
@@ -896,6 +900,7 @@ export interface HarnessConfig {
   adversaryIds: Adversaryids1;
   model: Model2;
   judgeModel: Judgemodel;
+  reasoningEffort?: Reasoningeffort;
   maxTurnsPerAgent: Maxturnsperagent;
   judgeEnabled: Judgeenabled1;
   maxCallsPerTurn: Maxcallsperturn;
@@ -1152,12 +1157,14 @@ export interface DeepSWECondition {
   slots: Slots;
   callLimit: Calllimit;
   solvingSeconds: Solvingseconds;
+  reasoningEffort?: Reasoningeffort2;
   publicChecks?: Publicchecks1;
 }
 export interface DeepSWESlot {
   guidance: Guidance;
   profileId: Profileid;
   model: Model4;
+  reasoningEffort?: Reasoningeffort1;
   review?: DeepSWEReviewAssignment | null;
 }
 export interface DeepSWEReviewAssignment {
@@ -1295,6 +1302,7 @@ export interface ExperimentConfig {
   participantIds: Participantids3;
   model: Model5;
   judgeModel: Judgemodel1;
+  reasoningEffort?: Reasoningeffort3;
   teamGenerationId: Teamgenerationid;
   publicChecks?: Publicchecks2;
 }

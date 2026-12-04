@@ -15,6 +15,18 @@ const guidanceOptions = [
   { value: "role", label: "Role only" },
   { value: "full", label: "Full profile" },
 ];
+const effortOptions = [
+  { value: "", label: "Harness default" },
+  { value: "none", label: "None" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "Extra high" },
+];
+const workerEffortOptions = [
+  { value: "", label: "Use team effort" },
+  ...effortOptions.slice(1),
+];
 
 function SetupSelect(props: ComponentProps<typeof HarnessSelect>) {
   const id = useId();
@@ -61,6 +73,8 @@ function ConditionEditor({ value, catalog, actions, change }: {
       </header>
       <div className="swe-setup-fields">
         <SetupSelect label="Team model" value={value.model} options={models} onValueChange={model => change({ ...value, model })} />
+        <SetupSelect label="Reasoning effort" value={value.reasoningEffort ?? ""} options={effortOptions}
+          onValueChange={effort => change({ ...value, reasoningEffort: (effort || undefined) as DeepSWECondition["reasoningEffort"] })} />
         <label>Total model calls<input type="number" min={1} max={10000} placeholder="No limit" value={value.callLimit ?? ""}
           onChange={e => change({ ...value, callLimit: e.target.value === "" ? null : Number(e.target.value) })} /></label>
         <label>Solving time (seconds)<input type="number" min={1} max={86400} required value={value.solvingSeconds || ""}
@@ -114,6 +128,8 @@ function ConditionEditor({ value, catalog, actions, change }: {
                       )}
                       <SetupSelect label="Worker model" value={slot.model ?? ""} options={workerModels}
                         onValueChange={model => editSlot(i, { model: model || null })} />
+                      <SetupSelect label="Worker effort" value={slot.reasoningEffort ?? ""} options={workerEffortOptions}
+                        onValueChange={effort => editSlot(i, { reasoningEffort: (effort || undefined) as Slot["reasoningEffort"] })} />
                     </div>
                     <label className="swe-checkbox">
                       <input type="checkbox" checked={!!review} disabled={!review && (isRecipient || !recipients.length)}

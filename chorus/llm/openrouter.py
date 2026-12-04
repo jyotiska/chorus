@@ -20,13 +20,23 @@ class OpenRouterTransport(ChatCompletionsTransport):
     extra_headers = {"X-OpenRouter-Title": "Chorus", "X-OpenRouter-Cache": "false"}
     token_limit_field = "max_tokens"
 
-    def reasoning_allowance(self, model: str) -> int:
+    def reasoning_allowance(self, model: str, reasoning_effort: str | None = None) -> int:
+        if reasoning_effort == "none":
+            return 0
+        if reasoning_effort is not None:
+            return {"low": REASONING_ALLOWANCE, "medium": 6144, "high": 12288, "xhigh": 16384, "max": 16384}.get(
+                reasoning_effort, REASONING_ALLOWANCE
+            )
         return REASONING_ALLOWANCE if model in REASONING_MODELS else 0
 
-    def request_options(self, model: str, phase: str, requires_parameters: bool) -> dict[str, Any]:
+    def request_options(
+        self, model: str, phase: str, requires_parameters: bool, reasoning_effort: str | None = None
+    ) -> dict[str, Any]:
+        allowance = self.reasoning_allowance(model, reasoning_effort)
+        effort = "high" if reasoning_effort in {"xhigh", "max"} else (reasoning_effort or "low")
         reasoning = (
-            {"effort": "low", "exclude": True}
-            if self.reasoning_allowance(model)
+            {"effort": effort, "exclude": True}
+            if allowance
             else {"enabled": False, "exclude": True}
         )
         options: dict[str, Any] = {"reasoning": reasoning}

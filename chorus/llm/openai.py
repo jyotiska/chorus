@@ -23,8 +23,22 @@ GPT6_INPUT_LIMIT = 250_000
 GPT6_CONTEXT_WINDOW = 1_050_000
 GPT6_VERIFY_THRESHOLD = 225_000
 GPT6_REASONING_EFFORT = {"gpt-6-luna": "none", "gpt-6.1-terra": "low", "gpt-6.2-sol": "low"}
+OPENAI_EFFORT_MAP = {"max": "xhigh"}
+OPENAI_REASONING_ALLOWANCE = {"none": 0, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 32768}
 if os.getenv("CHORUS_LOW_REASONING_STUDY") == "1":
     GPT6_REASONING_EFFORT["gpt-6-luna"] = "low"
+
+
+def effective_openai_effort(model: str, reasoning_effort: str | None = None) -> str:
+    if reasoning_effort is not None:
+        return OPENAI_EFFORT_MAP.get(reasoning_effort, reasoning_effort)
+    return GPT6_REASONING_EFFORT.get(model, "none")
+
+
+def openai_reasoning_allowance(model: str, reasoning_effort: str | None = None) -> int:
+    if reasoning_effort is None:
+        return 0
+    return OPENAI_REASONING_ALLOWANCE.get(effective_openai_effort(model, reasoning_effort), 0)
 
 
 class OpenAIHTTPError(ChorusError):
@@ -157,12 +171,14 @@ class OpenAITransport:
             raise ChorusError("MODEL_UNAVAILABLE", "Set CHORUS_API_KEY in the Chorus backend environment and restart Chorus to use OpenAI.")
         return self.api_key
 
-    async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "", tools: list[dict] | None = None) -> dict[str, Any]:
+    async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "", tools: list[dict] | None = None, reasoning_effort: str | None = None, parallel_tool_calls: bool = False, max_retries: int = 0, **_: Any) -> dict[str, Any]:
         key = self.require_key()
+        effort = effective_openai_effort(model, reasoning_effort)
+        completion_limit = output + openai_reasoning_allowance(model, reasoning_effort)
         budget_schema = tool_input_format(tools, format) if tools else strict_schema(format) if format is not None else None
         estimated = gpt6_input_estimate(messages, budget_schema) if model in GPT6_REASONING_EFFORT else None
         if estimated is None:
-            assert_budget(messages, output, format=budget_schema)
+            assert_budget(messages, completion_limit, format=budget_schema)
         started = time.monotonic()
         outcome = "success"
         result: dict[str, Any] = {}
@@ -178,40 +194,55 @@ class OpenAITransport:
             else:
                 converted.append(message)
         inputs, cache_options = openai_options(model, converted, phase)
-        payload: dict[str, Any] = {"model": model, "input": inputs, "max_output_tokens": output,
-                                   "reasoning": {"effort": GPT6_REASONING_EFFORT.get(model, "none")},
+        payload: dict[str, Any] = {"model": model, "input": inputs, "max_output_tokens": completion_limit,
+                                   "reasoning": {"effort": effort},
                                    "store": False, "stream": False, **cache_options}
         if tools:
             payload["tools"] = [{"type": "function", "name": t["function"]["name"], "description": t["function"]["description"], "parameters": t["function"]["parameters"], "strict": True} for t in tools]
-            payload["parallel_tool_calls"] = False
+            payload["parallel_tool_calls"] = parallel_tool_calls
         if format is not None:
             payload["text"] = {"format": {"type": "json_schema", "name": "chorus_result", "strict": True, "schema": strict_schema(format)}}
         try:
-            async with asyncio.timeout(CALL_TIMEOUT), httpx.AsyncClient(timeout=CALL_TIMEOUT, transport=self.http_transport) as client:
-                headers = {"Authorization": f"Bearer {key}"}
-                if estimated is not None and estimated >= min(GPT6_VERIFY_THRESHOLD, gpt6_input_limit(output)):
-                    # Avoid a separate network call on ordinary turns. Use the
-                    # provider's count for long requests close to the ceiling.
-                    count_payload = {field: payload[field] for field in ("model", "input", "tools", "text", "reasoning") if field in payload}
-                    counted = await client.post("https://api.openai.com/v1/responses/input_tokens", headers=headers, json=count_payload)
-                    if not counted.is_success:
-                        raise OpenAIHTTPError(counted, token_count=True)
+            for retry in range(max_retries + 1):
+                try:
+                    async with asyncio.timeout(CALL_TIMEOUT), httpx.AsyncClient(timeout=CALL_TIMEOUT, transport=self.http_transport) as client:
+                        headers = {"Authorization": f"Bearer {key}"}
+                        if estimated is not None and estimated >= min(GPT6_VERIFY_THRESHOLD, gpt6_input_limit(completion_limit)):
+                            # Avoid a separate network call on ordinary turns. Use the
+                            # provider's count for long requests close to the ceiling.
+                            count_payload = {field: payload[field] for field in ("model", "input", "tools", "text", "reasoning") if field in payload}
+                            counted = await client.post("https://api.openai.com/v1/responses/input_tokens", headers=headers, json=count_payload)
+                            if not counted.is_success:
+                                raise OpenAIHTTPError(counted, token_count=True)
+                            try:
+                                input_tokens = counted.json()["input_tokens"]
+                            except (ValueError, TypeError, KeyError) as error:
+                                raise ChorusError("INVALID_MODEL_RESPONSE", "OpenAI returned an invalid input token count.") from error
+                            if type(input_tokens) is not int or input_tokens < 0:
+                                raise ChorusError("INVALID_MODEL_RESPONSE", "OpenAI returned an invalid input token count.")
+                            assert_gpt6_budget(input_tokens, completion_limit)
+                        response = await client.post("https://api.openai.com/v1/responses", headers=headers, json=payload)
+                    if not response.is_success:
+                        raise OpenAIHTTPError(response)
                     try:
-                        input_tokens = counted.json()["input_tokens"]
-                    except (ValueError, TypeError, KeyError) as error:
-                        raise ChorusError("INVALID_MODEL_RESPONSE", "OpenAI returned an invalid input token count.") from error
-                    if type(input_tokens) is not int or input_tokens < 0:
-                        raise ChorusError("INVALID_MODEL_RESPONSE", "OpenAI returned an invalid input token count.")
-                    assert_gpt6_budget(input_tokens, output)
-                response = await client.post("https://api.openai.com/v1/responses", headers=headers, json=payload)
-            if not response.is_success:
-                raise OpenAIHTTPError(response)
-            try:
-                raw = response.json()
-            except ValueError as error:
-                raise ChorusError("INVALID_MODEL_RESPONSE", "OpenAI returned unreadable JSON.") from error
-            result = normalize_response(raw, format is not None, bool(tools))
-            return result
+                        raw = response.json()
+                    except ValueError as error:
+                        raise ChorusError("INVALID_MODEL_RESPONSE", "OpenAI returned unreadable JSON.") from error
+                    result = normalize_response(raw, format is not None, bool(tools))
+                    return result
+                except OpenAIHTTPError as error:
+                    transient = error.http_status >= 500 or (
+                        error.http_status == 429 and error.category in {"rate_limit_exceeded", "rate_or_quota_limit"}
+                    )
+                    if retry < max_retries and transient:
+                        await asyncio.sleep(min(4.0, 1.0 * (2 ** retry)))
+                        continue
+                    raise
+                except (TimeoutError, httpx.TimeoutException, httpx.HTTPError):
+                    if retry < max_retries:
+                        await asyncio.sleep(min(4.0, 1.0 * (2 ** retry)))
+                        continue
+                    raise
         except (TimeoutError, httpx.TimeoutException) as error:
             outcome = "TIMEOUT"
             raise ChorusError("TIMEOUT", "OpenAI took too long. Resume to retry.") from error

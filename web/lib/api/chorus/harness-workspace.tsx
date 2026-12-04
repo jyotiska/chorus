@@ -1815,9 +1815,9 @@ function DeepSWEResults({ snapshot }: { snapshot: HarnessSnapshot }) {
           : `Solving ended at the ${run.stopReason === "call_limit" ? "model-call limit" : "deadline"}.`
       }</p>}
       {run.condition && <details><summary>{run.condition.name} · Run settings</summary>
-        <p>{run.callLimit === null ? "No shared model-call ceiling" : `${run.callLimit} shared calls`} · {run.solvingSeconds} seconds</p>
+        <p>{run.callLimit === null ? "No shared model-call ceiling" : `${run.callLimit} shared calls`} · {run.solvingSeconds} seconds{run.condition.reasoningEffort ? ` · ${run.condition.reasoningEffort} effort` : ""}</p>
         <ul>{run.condition.slots.map((slot, index) => <li key={index}>
-          {snapshot.agents[index].name} · {slot.guidance === "neutral" ? "Neutral" : slot.guidance === "role" ? "Role only" : "Full profile"} · {slot.model ?? snapshot.config.model}
+          {snapshot.agents[index].name} · {slot.guidance === "neutral" ? "Neutral" : slot.guidance === "role" ? "Role only" : "Full profile"} · {slot.model ?? snapshot.config.model}{(slot.reasoningEffort ?? run.condition?.reasoningEffort) ? ` (${slot.reasoningEffort ?? run.condition?.reasoningEffort})` : ""}
         </li>)}</ul>
       </details>}
       <FrozenPublication snapshot={snapshot} />

@@ -1284,6 +1284,26 @@
           "title": "Solvingseconds",
           "type": "integer"
         },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
+        },
         "publicChecks": {
           "anyOf": [
             {
@@ -1628,6 +1648,26 @@
           "default": null,
           "title": "Model"
         },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
+        },
         "review": {
           "anyOf": [
             {
@@ -1902,6 +1942,26 @@
           ],
           "default": null,
           "title": "Judgemodel"
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
         },
         "teamGenerationId": {
           "anyOf": [
@@ -2785,6 +2845,26 @@
           ],
           "default": null,
           "title": "Judgemodel"
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
         },
         "maxTurnsPerAgent": {
           "default": 10,

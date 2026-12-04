@@ -33,7 +33,7 @@ def assert_budget(messages: list[dict[str, str]], output: int = 300, *, format: 
 
 
 class ModelCall(Protocol):
-    async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "") -> dict[str, Any]: ...
+    async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "", **_: Any) -> dict[str, Any]: ...
 
 
 class OllamaTransport:
@@ -70,7 +70,7 @@ class OllamaTransport:
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
             raise ChorusError("MODEL_UNAVAILABLE", "Cannot reach the configured Ollama model catalog.") from error
 
-    async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "") -> dict[str, Any]:
+    async def __call__(self, model: str, messages: list[dict[str, str]], *, output: int = 300, format: dict[str, Any] | None = None, phase: str = "", attempt: int = 1, run_id: str = "", **_: Any) -> dict[str, Any]:
         assert_budget(messages, output, format=format)
         started = time.monotonic()
         outcome = "success"
