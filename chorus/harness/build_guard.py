@@ -20,7 +20,7 @@ RECOVERY_DISCOVERY_TOOLS = {"workspace_search", "workspace_read", "workspace_rea
 READ_TOOLS = {
     "board_read", "spec_read", "spec_section_read", "spec_history_read", "spec_history_detail",
     "reflection_read", "reflection_detail", "workspace_list", "workspace_read", "workspace_read_more", "workspace_search",
-    "pr_list", "pr_detail", "deliverable_plan_read", "public_checks_read", "app_checks_read", "app_checks_run",
+    "pr_list", "pr_detail", "deliverable_plan_read", "public_checks_read", "app_checks_read", "app_checks_run", "git_diff",
 }
 REPOSITORY_READS = READ_TOOLS | {"main_read", "submission_status"}
 SOURCE_READS = {"main_read", "workspace_read", "workspace_read_more"}
@@ -77,6 +77,10 @@ class BuildGuard:
 
     def remaining_seconds(self):
         return max(0.0, (self.deadline - datetime.fromisoformat(now())).total_seconds()) if self.deadline else None
+
+    def extend_for_queue(self, seconds: float):
+        if self.deadline and seconds > 0:
+            self.deadline += timedelta(seconds=seconds)
 
     def observe(self, progress, results):
         self.calls += 1

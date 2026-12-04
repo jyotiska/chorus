@@ -392,19 +392,33 @@ class ExperimentGit:
                     "targetCommit": target, "description": description, "taskIds": list(task_ids),
                     "diff": diff, "status": "open"}
 
-    def restore_file(self, session_id: str, agent_id: str, relative: str, revision: str) -> dict:
-        if not _OBJECT_ID.fullmatch(revision):
+    def restore_file(self, session_id: str, agent_id: str, relative: str, revision: str,
+                     *, flexible_revision: bool = False) -> dict:
+        if not flexible_revision and not _OBJECT_ID.fullmatch(revision):
             raise ValueError("Use a full commit ID on main or your branch.")
         with self._locked(session_id) as session:
             path, _ = self._branch(session, agent_id)
             target = file_path(path, relative, repository_task=True)
             main = self._head(path, "refs/heads/main")
             head = self._head(path)
-            if _git(path, "cat-file", "-t", revision, check=False).stdout.strip() != "commit" or not (
-                self._ancestor(path, revision, main) or self._ancestor(path, revision, head)
+            resolved = revision.strip()
+            if flexible_revision:
+                if resolved == "main":
+                    resolved = main
+                elif resolved == "HEAD":
+                    resolved = head
+                elif re.fullmatch(r"[0-9a-fA-F]{7,40}", resolved):
+                    lookup = _git(path, "rev-parse", "--verify", f"{resolved.lower()}^{{commit}}", check=False)
+                    if lookup.returncode != 0:
+                        raise ValueError("The revision must be on main or your branch.")
+                    resolved = lookup.stdout.strip()
+                else:
+                    raise ValueError("Use a commit SHA, 'main', or 'HEAD'.")
+            if _git(path, "cat-file", "-t", resolved, check=False).stdout.strip() != "commit" or not (
+                self._ancestor(path, resolved, main) or self._ancestor(path, resolved, head)
             ):
                 raise ValueError("The revision must be on main or your branch.")
-            entry = self._artifact_entry(path, revision, target.relative_to(path).as_posix())
+            entry = self._artifact_entry(path, resolved, target.relative_to(path).as_posix())
             if not entry or entry[0] not in {b"100644", b"100755"} or (target.exists() and not target.is_file()):
                 raise ValueError("Choose a tracked regular file at the specified revision.")
             if int(_git(path, "cat-file", "-s", entry[2]).stdout) > _MAX_STARTER_FILE:
@@ -412,7 +426,20 @@ class ExperimentGit:
             content = _git(path, "cat-file", "blob", entry[2], binary=True).stdout
             target.parent.mkdir(parents=True, exist_ok=True)
             write_file(target, content, int(entry[0], 8) & 0o777)
-            return {"path": relative, "revision": revision, "bytes": len(content)}
+            return {"path": relative, "revision": resolved, "bytes": len(content)}
+
+    def worktree_diff(self, session_id: str, agent_id: str, relative: str = "",
+                      *, repository_task: bool = False) -> tuple[str, list[str]]:
+        with self._locked(session_id) as session:
+            path, _ = self._branch(session, agent_id)
+            main = self._head(session / "repository", "refs/heads/main")
+            args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", main, "--"]
+            if relative.strip():
+                target = file_path(path, relative.strip(), repository_task=repository_task)
+                args.append(target.relative_to(path).as_posix())
+            diff = _git(path, *args).stdout
+            untracked = [row[3:] for row in self._worktree_changes(path) if row.startswith("?? ")]
+            return diff, untracked[:50]
 
     @staticmethod
     def _destructive_paths(repo, before, after):
@@ -440,7 +467,8 @@ class ExperimentGit:
     def merge_pr(self, session_id: str, agent_id: str, pr: dict, *, repository_task: bool = False,
                  app_checks: bool = False, safe_publication: bool = False,
                  check_named_imports: bool = False, merge_fence=None,
-                 confirmation: tuple[list[str], str] | None = None) -> dict:
+                 confirmation: tuple[list[str], str] | None = None,
+                 auto_sync: bool = False) -> dict:
         if pr["agentId"] != agent_id:
             raise ChorusError("FORBIDDEN", "Only the PR owner can merge this contribution.", 403)
         with self._locked(session_id) as session:
@@ -465,6 +493,15 @@ class ExperimentGit:
             main = self._head(repo, "refs/heads/main")
             if self._ancestor(repo, source, main):
                 raise ChorusError("PR_ALREADY_INTEGRATED", "The PR source is already integrated into main.", 409)
+            if auto_sync and not self._ancestor(repo, main, source) and main != target:
+                journal = session / "metadata" / f"sync-{agent_id}.json"
+                if not journal.exists() and not self._dirty(path) and not self._unmerged(path):
+                    synced = _git(path, "merge", "--no-edit", main, actor=agent_id, check=False)
+                    if synced.returncode == 0:
+                        source = self._head(path)
+                        merged["sourceCommit"] = merged["mergedCommit"] = source
+                    else:
+                        _git(path, "merge", "--abort", check=False)
             if not self._ancestor(repo, main, source):
                 code = "PR_STALE_TARGET" if main != target else "PR_CONFLICT"
                 raise ChorusError(code, "Reconcile your worktree with current main and open a new PR.", 409)

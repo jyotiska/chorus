@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import NamedTemporaryFile
+import regex
 
 from chorus.harness.experiment_paths import experiment_output_path
-from chorus.harness.tools import DEFINITIONS, I, LIMIT, S, parameters
+from chorus.harness.tools import CURSOR, DEFINITIONS, I, LIMIT, S, parameters
 from chorus.services.errors import ChorusError
 
 EDIT_FILE_BYTES = 1024 * 1024
@@ -73,7 +74,8 @@ JUDGE_TOOLS = {
 
 
 def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False,
-                plan_recovery=False, safe_publication=False, shared_recovery=False, targeted_workspace=False):
+                plan_recovery=False, safe_publication=False, shared_recovery=False, targeted_workspace=False,
+                tier1=False, solo_repository=False):
     if phase == "verify":
         return {}
     if phase == "judge":
@@ -106,16 +108,36 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
         for name in ("workspace_list", "workspace_read", "workspace_read_more"):
             tools[name] = BUILD_TOOLS[name]
     if targeted_workspace:
-        tools["workspace_search"] = (
-            "Find literal paths or case-sensitive text in your worktree. Start at '.' or narrow to a known path. "
-            "Use mode path for file names or text for source and artifact contents. Results are bounded.",
-            parameters(path=S, query=S, mode={"type": "string", "enum": ["path", "text"]}),
-        )
+        if tier1:
+            tools["workspace_search"] = (
+                "Search paths or UTF-8 source contents in your worktree. Start at '.' or narrow to a directory or file. "
+                "Use mode 'path', 'text' (literal), or 'regex'. Per-file match caps keep cross-repository results visible.",
+                parameters(path=S, query=S, mode={"type": "string", "enum": ["path", "text", "regex"]},
+                           caseSensitive={"type": "boolean"}),
+            )
+            tools["workspace_read"] = (
+                "Read a UTF-8 file in your worktree and get its revision. Set 1-based startLine and endLine (e.g. 1 and 220) "
+                "for a line range, or set both to 0 to read up to 16 KB starting at byte offset (0 initially).",
+                parameters(path=S, startLine=CURSOR, endLine=CURSOR, offset=CURSOR),
+            )
+        else:
+            tools["workspace_search"] = (
+                "Find literal paths or case-sensitive text in your worktree. Start at '.' or narrow to a known path. "
+                "Use mode path for file names or text for source and artifact contents. Results are bounded.",
+                parameters(path=S, query=S, mode={"type": "string", "enum": ["path", "text"]}),
+            )
     if targeted_workspace and phase == "build":
-        for name in ("workspace_read", "workspace_read_more"):
-            description, arguments = tools[name]
-            tools[name] = (description + " Returns a file revision for targeted edits when supported.", arguments)
+        if not tier1:
+            for name in ("workspace_read", "workspace_read_more"):
+                description, arguments = tools[name]
+                tools[name] = (description + " Returns a file revision for targeted edits when supported.", arguments)
+        else:
+            description, arguments = tools["workspace_read_more"]
+            tools["workspace_read_more"] = (description + " Returns a file revision for targeted edits when supported.", arguments)
         tools["workspace_edit"] = (
+            "Replace one exact, unique text span in an existing UTF-8 file. Pass revision from workspace_read (or '' if unchanged), "
+            "oldText from the file, and enough surrounding lines to make oldText unique. Use workspace_write for new files."
+            if tier1 else
             "Replace one exact, unique text span in an existing UTF-8 file. Copy revision from workspace_read, "
             "oldText from the file, and enough nearby text to make the span unique. Use workspace_write for new files.",
             parameters(path=S, revision=S, oldText=S, newText=S),
@@ -124,6 +146,12 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
         tools["submission_status"] = ("Inspect your private edits, branch and integrated main revision before handoff or finish.", parameters())
         tools["main_read"] = ("Read a committed shared file. Use the mainCommit from submission_status and offset 0 initially.",
                               parameters(path=S, revision=S, offset=I))
+    if phase == "build" and tier1 and repository_task:
+        tools["git_diff"] = (
+            "Read the unified Git diff of your worktree and branch against current main before committing or merging. "
+            "Pass '' for path to inspect all modified files, and 0 for offset initially.",
+            parameters(path=S, offset=CURSOR),
+        )
     if phase == "build" and app_checks:
         tools["app_checks_read"] = ("Read startup and workflow checks, including whether they cover current merged main.", parameters())
         tools["app_checks_run"] = ("Check the current merged application. Use the full SHA from app_checks_read.", parameters(commit=S))
@@ -133,6 +161,8 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
         tools["workspace_rename"] = ("Move a regular file to an unused path in your worktree.", parameters(path=S, destination=S))
     if safe_publication and phase == "build":
         tools["workspace_restore"] = (
+            "Restore one regular file in your worktree from 'main', 'HEAD', or a commit SHA on main or your branch. Replaces private edits to that path."
+            if tier1 else
             "Restore one regular file in your worktree from an exact commit on main or your branch. Replaces private edits to that path.",
             parameters(path=S, revision=S),
         )
@@ -151,17 +181,29 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
                                      parameters(checkId=S, commit=S))
         tools["public_checks_read"] = ("Read shared check results. Use an empty commit for current main and an empty checkId to list approved checks and statuses. A checkId reads bounded diagnostics.",
                                        parameters(commit=S, checkId=S))
+    if tier1 and repository_task:
+        for meta_tool in ("spec_history_read", "spec_history_detail", "reflection_read", "reflection_detail", "reflection_write"):
+            tools.pop(meta_tool, None)
+        if solo_repository:
+            if phase == "plan":
+                return {name: schema for name, schema in tools.items()
+                        if name in {"plan_complete", "workspace_list", "workspace_search", "workspace_read", "workspace_read_more"}}
+            for team_tool in ("board_read", "board_write", "spec_read", "spec_section_read", "spec_edit",
+                              "pr_review", "pr_list", "pr_detail", "main_read"):
+                tools.pop(team_tool, None)
     return tools
 
 
 def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False,
-                plan_recovery=False, safe_publication=False, shared_recovery=False, targeted_workspace=False):
+                plan_recovery=False, safe_publication=False, shared_recovery=False, targeted_workspace=False,
+                tier1=False, solo_repository=False):
     return [
         {"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
         for name, (description, schema) in tool_schema(phase, custom=custom, repository_task=repository_task,
                                                        public_checks=public_checks, shared_app=shared_app, app_checks=app_checks,
                                                        plan_recovery=plan_recovery, safe_publication=safe_publication, shared_recovery=shared_recovery,
-                                                       targeted_workspace=targeted_workspace).items()
+                                                       targeted_workspace=targeted_workspace, tier1=tier1,
+                                                       solo_repository=solo_repository).items()
     ]
 
 
@@ -182,10 +224,12 @@ def file_path(root: Path, relative: str, *, repository_task=False) -> Path:
     return target
 
 
-def workspace_action(root, name, args, *, write=False, custom=False, repository_task=False, targeted_workspace=False):
+def workspace_action(root, name, args, *, write=False, custom=False, repository_task=False, targeted_workspace=False,
+                     tier1=False):
     target = file_path(root, args["path"], repository_task=repository_task)
     if name == "workspace_search":
-        return workspace_search(root, target, args["query"], args["mode"], repository_task=repository_task)
+        return workspace_search(root, target, args["query"], args["mode"], repository_task=repository_task,
+                                tier1=tier1, case_sensitive=args.get("caseSensitive", True))
     if name == "workspace_list":
         if not target.is_dir():
             raise ValueError("Directory not found.")
@@ -200,31 +244,71 @@ def workspace_action(root, name, args, *, write=False, custom=False, repository_
         if not target.is_file():
             raise ValueError("File not found.")
         offset = args.get("offset", 0)
-        if offset < 0:
-            raise ValueError("Use a nonnegative byte offset.")
+        start_line = args.get("startLine", 0) if tier1 and name == "workspace_read" else 0
+        end_line = args.get("endLine", 0) if tier1 and name == "workspace_read" else 0
+        if offset < 0 or start_line < 0 or end_line < 0:
+            raise ValueError("Use nonnegative line numbers and byte offsets.")
+        chunk_bytes = 16000 if tier1 else 8000
         revision = None
+        whole_file = None
         with target.open("rb") as stream:
             if targeted_workspace and os.fstat(stream.fileno()).st_size <= EDIT_FILE_BYTES:
-                whole_file = stream.read(EDIT_FILE_BYTES + 1)
-                if len(whole_file) <= EDIT_FILE_BYTES and b"\0" not in whole_file:
+                candidate = stream.read(EDIT_FILE_BYTES + 1)
+                if len(candidate) <= EDIT_FILE_BYTES and b"\0" not in candidate:
+                    whole_file = candidate
                     revision = sha256(whole_file).hexdigest()
+            if start_line > 0 or end_line > 0:
+                if whole_file is None:
+                    stream.seek(0)
+                    raw = stream.read(EDIT_FILE_BYTES + 1)
+                    if len(raw) > EDIT_FILE_BYTES or b"\0" in raw:
+                        raise ValueError("Line-range reads require a UTF-8 file of at most 1 MiB.")
+                    whole_file = raw
+                try:
+                    decoded = whole_file.decode("utf-8")
+                except UnicodeError as error:
+                    raise ValueError("Line-range reads require a UTF-8 file.") from error
+                lines = decoded.splitlines(keepends=True)
+                total_lines = len(lines)
+                first = max(1, start_line or 1)
+                last = min(total_lines, end_line if end_line >= first else (first + 249))
+                selected = []
+                used = 0
+                actual_last = first - 1
+                for line in lines[first - 1:last]:
+                    size = len(line.encode("utf-8"))
+                    if selected and used + size > chunk_bytes:
+                        break
+                    selected.append(line)
+                    used += size
+                    actual_last += 1
+                chunk = "".join(selected)
+                if len(chunk.encode("utf-8")) > chunk_bytes:
+                    chunk = codecs.getincrementaldecoder("utf-8")().decode(chunk.encode("utf-8")[:chunk_bytes], final=False)
+                result = {"content": chunk, "startLine": first, "endLine": max(first, actual_last) if total_lines else 0,
+                          "totalLines": total_lines, "nextOffset": None}
+                if revision is not None:
+                    result["revision"] = revision
+                return result
             if revision is None:
                 stream.seek(offset)
-                content = stream.read(8001)
+                content = stream.read(chunk_bytes + 1)
             else:
-                content = whole_file[offset:offset + 8001]
-        more = len(content) > 8000
+                content = whole_file[offset:offset + chunk_bytes + 1]
+        more = len(content) > chunk_bytes
         decoder = codecs.getincrementaldecoder("utf-8")()
-        chunk = decoder.decode(content[:8000], final=not more)
+        chunk = decoder.decode(content[:chunk_bytes], final=not more)
         result = {"content": chunk, "nextOffset": offset + len(chunk.encode("utf-8")) if more else None}
         if revision is not None:
             result["revision"] = revision
+            if tier1 and whole_file is not None:
+                result["totalLines"] = whole_file.count(b"\n") + (1 if whole_file and not whole_file.endswith(b"\n") else 0)
         return result
     if not write:
         raise ChorusError("FORBIDDEN", "The judge checkout is read-only through file tools.", 403)
     if name == "workspace_edit":
         validate_write_path(args["path"], custom=custom, repository_task=repository_task)
-        return edit_workspace_file(target, args)
+        return edit_workspace_file(target, args, tier1=tier1)
     if repository_task and name in {"workspace_delete", "workspace_rename"}:
         if name == "workspace_delete":
             if target.exists() and not target.is_file():
@@ -268,11 +352,12 @@ def validate_write_path(path, *, custom, repository_task):
         raise ValueError("Write files inside frontend/ or backend/.")
 
 
-def edit_workspace_file(target, args):
+def edit_workspace_file(target, args, *, tier1=False):
     old = args["oldText"].encode("utf-8")
     new = args["newText"].encode("utf-8")
-    if not old or max(len(old), len(new)) > 16 * 1024 or b"\0" in old or b"\0" in new:
-        raise ValueError("Supply an exact nonempty oldText and UTF-8 spans of at most 16 KiB without NUL characters.")
+    span_limit = (64 if tier1 else 16) * 1024
+    if not old or max(len(old), len(new)) > span_limit or b"\0" in old or b"\0" in new:
+        raise ValueError(f"Supply an exact nonempty oldText and UTF-8 spans of at most {span_limit // 1024} KiB without NUL characters.")
     if not target.is_file():
         raise ValueError("Choose an existing regular file. Use workspace_write to create a file.")
     with target.open("rb") as stream:
@@ -285,9 +370,15 @@ def edit_workspace_file(target, args):
     except UnicodeError as error:
         raise ValueError("Targeted edits require a UTF-8 file.") from error
     revision = sha256(content).hexdigest()
-    if revision != args["revision"]:
+    if not tier1 and revision != args["revision"]:
         raise ChorusError("CONFLICT", "The file revision changed. Read the file again before editing.", 409)
     start = content.find(old)
+    if start < 0 and tier1 and b"\r\n" in content and b"\r\n" not in old:
+        crlf_old = old.replace(b"\n", b"\r\n")
+        if content.find(crlf_old) >= 0:
+            old = crlf_old
+            new = new.replace(b"\n", b"\r\n")
+            start = content.find(old)
     if start < 0 or content.find(old, start + 1) >= 0:
         raise ValueError("oldText must match exactly once. Read the file and include uniquely identifying context.")
     updated = content[:start] + new + content[start + len(old):]
@@ -299,18 +390,35 @@ def edit_workspace_file(target, args):
     return {"path": args["path"], "revision": sha256(updated).hexdigest(), "changed": changed}
 
 
-def workspace_search(root, target, query, mode, *, repository_task):
-    if not query.strip() or len(query.encode("utf-8")) > 200 or any(ord(char) < 32 for char in query):
-        raise ValueError("Choose a nonempty literal search of at most 200 UTF-8 bytes without control characters.")
+def workspace_search(root, target, query, mode, *, repository_task, tier1=False, case_sensitive=True):
+    max_query = 300 if tier1 else 200
+    invalid_ctrl = any(ord(char) < 32 and (not tier1 or char != "\t") for char in query)
+    if not query.strip() or len(query.encode("utf-8")) > max_query or invalid_ctrl:
+        raise ValueError(f"Choose a nonempty search of at most {max_query} UTF-8 bytes without control characters.")
     if any(part.casefold() in SEARCH_SKIP for part in target.relative_to(root).parts):
         raise ValueError("Choose a source or artifact path outside generated directories.")
     if not target.exists():
         raise ValueError("Search path not found. Use '.' to search from the worktree root.")
+    pattern = None
+    if mode == "regex":
+        if not tier1:
+            raise ValueError("Regex search is unavailable in this version.")
+        flags = 0 if case_sensitive else regex.IGNORECASE
+        try:
+            pattern = regex.compile(query, flags)
+        except regex.error as error:
+            raise ValueError(f"Invalid regular expression: {error}") from error
+
+    max_matches = 48 if tier1 else SEARCH_MATCHES
+    max_per_file = 8 if tier1 else max_matches
+    max_file_bytes = 256 * 1024 if tier1 else SEARCH_FILE_BYTES
+    max_total_bytes = 12 * 1024 * 1024 if tier1 else SEARCH_TOTAL_BYTES
+    folded_query = query.casefold()
 
     matches = []
     visited = examined = scanned = skipped = 0
     pending = deque([target])
-    while pending and len(matches) < SEARCH_MATCHES and examined < SEARCH_ENTRIES and scanned < SEARCH_TOTAL_BYTES:
+    while pending and len(matches) < max_matches and examined < SEARCH_ENTRIES and scanned < max_total_bytes:
         path = pending.popleft()
         if path.is_dir():
             with os.scandir(path) as entries:
@@ -328,16 +436,16 @@ def workspace_search(root, target, query, mode, *, repository_task):
         examined += 1
         relative = path.relative_to(root).as_posix()
         if mode == "path":
-            if query.casefold() in relative.casefold():
+            if (query in relative if tier1 and case_sensitive else folded_query in relative.casefold()):
                 matches.append({"path": relative})
             continue
         info = path.stat()
         size = info.st_size
-        if not S_ISREG(info.st_mode) or size > SEARCH_FILE_BYTES or size > SEARCH_TOTAL_BYTES - scanned:
+        if not S_ISREG(info.st_mode) or size > max_file_bytes or size > max_total_bytes - scanned:
             skipped += 1
             continue
         with path.open("rb") as stream:
-            raw = stream.read(min(SEARCH_FILE_BYTES, SEARCH_TOTAL_BYTES - scanned) + 1)
+            raw = stream.read(min(max_file_bytes, max_total_bytes - scanned) + 1)
         scanned += len(raw)
         if b"\0" in raw:
             skipped += 1
@@ -347,15 +455,30 @@ def workspace_search(root, target, query, mode, *, repository_task):
         except UnicodeError:
             skipped += 1
             continue
+        file_hits = 0
         for number, line in enumerate(source.splitlines(), start=1):
-            position = line.find(query)
+            position = -1
+            match_len = len(query)
+            if pattern is not None:
+                try:
+                    found = pattern.search(line, timeout=0.05)
+                except TimeoutError:
+                    found = None
+                if found:
+                    position, end_pos = found.span()
+                    match_len = max(1, end_pos - position)
+            elif case_sensitive or not tier1:
+                position = line.find(query)
+            else:
+                position = line.casefold().find(folded_query)
             if position >= 0:
-                excerpt = line[max(0, position - 60):position + len(query) + 60]
+                excerpt = line[max(0, position - 80):position + match_len + 80] if tier1 else line[max(0, position - 60):position + len(query) + 60]
                 matches.append({"path": relative, "line": number, "excerpt": excerpt})
-                if len(matches) == SEARCH_MATCHES:
+                file_hits += 1
+                if len(matches) == max_matches or file_hits >= max_per_file:
                     break
     return {"matches": matches, "filesExamined": examined, "filesSkipped": skipped,
-            "truncated": bool(pending) or visited >= SEARCH_ENTRIES or scanned >= SEARCH_TOTAL_BYTES or len(matches) == SEARCH_MATCHES}
+            "truncated": bool(pending) or visited >= SEARCH_ENTRIES or scanned >= max_total_bytes or len(matches) == max_matches}
 
 
 def write_file(target, content, mode):
