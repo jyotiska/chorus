@@ -242,6 +242,7 @@
   animation: chorus-pulse 1.6s var(--ease-out) infinite;
 }
 .status-dot.completed,
+.status-dot.idle,
 .status-dot.finished {
   background: var(--ok);
 }
@@ -388,7 +389,8 @@
   color: var(--cue);
   background: var(--cue-wash);
 }
-.run-status.completed {
+.run-status.completed,
+.run-status.idle {
   color: var(--ok);
   background: var(--ok-wash);
 }

@@ -154,8 +154,9 @@ class ExperimentGit:
             yield session
 
     def initialize(self, session_id: str, participant_ids: list[str], *, source: Path | None = None,
-                   base_commit: str | None = None, base_tree: str | None = None) -> dict:
-        if source is None:
+                   base_commit: str | None = None, base_tree: str | None = None,
+                   workspace_mode: str | None = None) -> dict:
+        if source is None and workspace_mode != "deliverables":
             validate_scaffold(self.scaffold_root)
         session = self._session(session_id)
         branches = [(actor, f"agents/{_identifier(actor)}") for actor in participant_ids]
@@ -172,13 +173,21 @@ class ExperimentGit:
             repo.mkdir()
             _git(repo, "init", "--template=", "--initial-branch=main")
             if source is None:
-                for folder in ("frontend", "backend"):
-                    _copy_scaffold(self.scaffold_root / folder, repo / folder)
                 info = repo / ".git" / "info"
                 info.mkdir(exist_ok=True)
-                (info / "exclude").write_text("/SPEC.md\n/backend/data.sqlite\n", encoding="utf-8")
-                _git(repo, "add", "--all")
-                _git(repo, "commit", "--allow-empty", "-m", "Starter scaffold baseline")
+                if workspace_mode == "deliverables":
+                    deliverables = repo / "deliverables"
+                    deliverables.mkdir()
+                    (deliverables / ".gitkeep").write_text("", encoding="utf-8")
+                    (info / "exclude").write_text("/.DS_Store\n", encoding="utf-8")
+                    _git(repo, "add", "--all")
+                    _git(repo, "commit", "--allow-empty", "-m", "Deliverables workspace baseline")
+                else:
+                    for folder in ("frontend", "backend"):
+                        _copy_scaffold(self.scaffold_root / folder, repo / folder)
+                    (info / "exclude").write_text("/SPEC.md\n/backend/data.sqlite\n", encoding="utf-8")
+                    _git(repo, "add", "--all")
+                    _git(repo, "commit", "--allow-empty", "-m", "Starter scaffold baseline")
             else:
                 if not base_commit or not _OBJECT_ID.fullmatch(base_commit):
                     raise ChorusError("INVALID_REQUEST", "A pinned repository commit is required.", 400)

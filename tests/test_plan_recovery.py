@@ -67,7 +67,7 @@ async def test_plan_recovery_uses_current_snapshot_and_keeps_completion_gate(sto
     provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=model, provider="openai")])
     svc = HarnessService(store, provider)
     try:
-        created = svc.experiments.create(ExperimentConfig(problemId="notion", participantIds=[peer, actor], model=model))
+        created = svc.experiments.create(ExperimentConfig(problemId="notion", participantIds=[peer, actor], model=model, mode="experiment"))
         sid = created.id
         def use_legacy_recovery(current):
             current.engineVersion = current.engineVersion.replace(APP_VERSION, "")
@@ -150,7 +150,7 @@ async def test_plan_recovery_repairs_a_rejected_heading_with_one_tool_per_respon
 
     service = HarnessService(store, provider)
     try:
-        state = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=[actor]))
+        state = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=[actor], mode="experiment"))
         command(service, state.id, "start")
         reached_build = await wait_until(service, state.id, lambda current: current.experiment.phase != "plan")
         assert len(prompts) == 4 and "Persist the page after creation." in reached_build.canvas
@@ -183,7 +183,7 @@ async def test_focused_plan_retry_gets_an_explicit_action_from_deepseek(store, m
 
     service = HarnessService(store, provider)
     try:
-        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"], model=model))
+        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"], model=model, mode="experiment"))
         command(service, run.id, "start")
         final = await wait_until(service, run.id, lambda current: current.experiment.phase != "plan")
         assert len(plan) == 3 and len(final.experiment.planningCompletions) == 1
@@ -195,7 +195,7 @@ async def test_interrupted_plan_recovery_cannot_publish_completion_on_resume(sto
     actor = "qa-engineer"
     svc = HarnessService(store, model)
     try:
-        run = svc.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent", actor]))
+        run = svc.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent", actor], mode="experiment"))
         svc.repo.change(run.id, lambda current: setattr(current, "status", "running"))
         runtime = svc.experiments
         call = tool("plan_complete")

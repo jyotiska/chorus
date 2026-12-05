@@ -50,6 +50,64 @@ BUILD_TOOLS = {
     "agent_finish": ("Finish Build after your pull requests are integrated into main. Summarize the outcome in reason. In remaining, copy each unchecked item and explain why it is open. Use [] if all items are checked.",
                      parameters(reason=S, remaining={"type": "array", "items": parameters(task=S, reason=S)})),
 }
+COUNCIL_TODO_ITEM = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "content": {"type": "string", "minLength": 1, "maxLength": 300},
+        "status": {"type": "string", "enum": ["pending", "in_progress", "done"]},
+    },
+    "required": ["content", "status"],
+    "additionalProperties": False,
+}
+COUNCIL_TASK_REQUEST = {
+    "type": "object",
+    "properties": {
+        "to": {"type": "string", "minLength": 1, "maxLength": 80},
+        "task": {"type": "string", "minLength": 1, "maxLength": 300},
+    },
+    "required": ["to", "task"],
+    "additionalProperties": False,
+}
+COUNCIL_TOOLS = {
+    "board_read": DEFINITIONS["board_read"],
+    "board_write": (
+        "Post an update, contract, outline, or design tokens to the shared Board (up to 2,000 characters). "
+        "Informational @agent-id mentions do not wake idle peers. To assign actionable work to a peer (and wake them if idle), "
+        "pass taskRequests with {to, task}.",
+        {
+            "type": "object",
+            "properties": {
+                "text": S,
+                "taskRequests": {"type": "array", "items": COUNCIL_TASK_REQUEST, "maxItems": 8},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    ),
+    "todo_read": (
+        "Read your own todo list and ownershipLane (scope 'self'), or all council peers' todos, statuses, and ownershipLanes (scope 'all').",
+        {"type": "object", "properties": {"scope": {"type": "string", "enum": ["self", "all"]}}, "required": [], "additionalProperties": False},
+    ),
+    "todo_write": (
+        "Atomically update your own todo list (add, reorder, mark in_progress or done). "
+        "Preserve existing item ids when updating them; omit id for newly added items.",
+        {
+            "type": "object",
+            "properties": {
+                "todos": {"type": "array", "items": COUNCIL_TODO_ITEM, "maxItems": 24},
+            },
+            "required": ["todos"],
+            "additionalProperties": False,
+        },
+    ),
+    "agent_status": BUILD_TOOLS["agent_status"],
+    "agent_idle": (
+        "Transition to idle once your worktree is clean and merged into main and every item in your todo list is marked done. "
+        "Summarize what you delivered. You will automatically wake if a peer assigns you a new taskRequest.",
+        parameters(summary=S),
+    ),
+}
 PARTICIPANT_TOOLS = {
     "board_read": DEFINITIONS["board_read"],
     "board_write": ("Post one or two sentences, at most 60 words and 400 characters. Mention selected peers by @agent-id.", parameters(text=S)),
@@ -75,7 +133,65 @@ JUDGE_TOOLS = {
 
 def tool_schema(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False,
                 plan_recovery=False, safe_publication=False, shared_recovery=False, targeted_workspace=False,
-                tier1=False, solo_repository=False):
+                tier1=False, solo_repository=False, council=False, workspace_mode=None):
+    if council:
+        write_scope = (
+            "Write a UTF-8 file inside deliverables/ in your worktree, creating parent directories as needed."
+            if workspace_mode == "deliverables"
+            else "Write a UTF-8 file inside frontend/, backend/, or deliverables/ in your worktree, creating parent directories as needed."
+        )
+        tools = {
+            **COUNCIL_TOOLS,
+            "workspace_list": BUILD_TOOLS["workspace_list"],
+            "workspace_search": (
+                "Search paths or UTF-8 source contents in your worktree. Start at '.' or narrow to a directory or file. "
+                "Use mode 'path', 'text' (literal), or 'regex'. Per-file match caps keep cross-repository results visible.",
+                parameters(path=S, query=S, mode={"type": "string", "enum": ["path", "text", "regex"]},
+                           caseSensitive={"type": "boolean"}),
+            ),
+            "workspace_read": (
+                "Read a UTF-8 file in your worktree and get its revision. Set 1-based startLine and endLine (e.g. 1 and 220) "
+                "for a line range, or set both to 0 to read up to 16 KB starting at byte offset (0 initially).",
+                parameters(path=S, startLine=CURSOR, endLine=CURSOR, offset=CURSOR),
+            ),
+            "workspace_read_more": (
+                BUILD_TOOLS["workspace_read_more"][0] + " Returns a file revision for targeted edits when supported.",
+                BUILD_TOOLS["workspace_read_more"][1],
+            ),
+            "workspace_write": (write_scope, BUILD_TOOLS["workspace_write"][1]),
+            "workspace_edit": (
+                "Replace one exact, unique text span in an existing UTF-8 file. Pass revision from workspace_read (or '' if unchanged), "
+                "oldText from the file, and enough surrounding lines to make oldText unique. Use workspace_write for new files.",
+                parameters(path=S, revision=S, oldText=S, newText=S),
+            ),
+            "workspace_delete": ("Delete a regular file in your worktree.", parameters(path=S)),
+            "workspace_rename": ("Move a regular file to an unused path in your worktree.", parameters(path=S, destination=S)),
+            "workspace_restore": (
+                "Restore one regular file in your worktree from 'main', 'HEAD', or a commit SHA on main or your branch. Replaces private edits to that path.",
+                parameters(path=S, revision=S),
+            ),
+            "git_diff": (
+                "Read the unified Git diff of your worktree and branch against current main before committing or merging. "
+                "Pass '' for path to inspect all modified files, and 0 for offset initially.",
+                parameters(path=S, offset=CURSOR),
+            ),
+            "git_commit": BUILD_TOOLS["git_commit"],
+            "git_resolve": BUILD_TOOLS["git_resolve"],
+            "pr_open": BUILD_TOOLS["pr_open"],
+            "pr_merge": BUILD_TOOLS["pr_merge"],
+            "pr_review": BUILD_TOOLS["pr_review"],
+            "pr_list": BUILD_TOOLS["pr_list"],
+            "pr_detail": BUILD_TOOLS["pr_detail"],
+            "submission_status": ("Inspect your private edits, branch and integrated main revision before handoff or going idle.", parameters()),
+            "main_read": ("Read a committed shared file on main. Use the mainCommit from submission_status and offset 0 initially.",
+                          parameters(path=S, revision=S, offset=I)),
+        }
+        if public_checks:
+            tools["public_check_run"] = ("Request an approved public check for the current merged main commit. Use the full commit SHA.",
+                                         parameters(checkId=S, commit=S))
+            tools["public_checks_read"] = ("Read shared check results. Use an empty commit for current main and an empty checkId to list approved checks and statuses. A checkId reads bounded diagnostics.",
+                                           parameters(commit=S, checkId=S))
+        return tools
     if phase == "verify":
         return {}
     if phase == "judge":
@@ -196,25 +312,26 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
 
 def definitions(phase, *, custom=False, repository_task=False, public_checks=False, shared_app=False, app_checks=False,
                 plan_recovery=False, safe_publication=False, shared_recovery=False, targeted_workspace=False,
-                tier1=False, solo_repository=False):
+                tier1=False, solo_repository=False, council=False, workspace_mode=None):
     return [
         {"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
         for name, (description, schema) in tool_schema(phase, custom=custom, repository_task=repository_task,
                                                        public_checks=public_checks, shared_app=shared_app, app_checks=app_checks,
                                                        plan_recovery=plan_recovery, safe_publication=safe_publication, shared_recovery=shared_recovery,
                                                        targeted_workspace=targeted_workspace, tier1=tier1,
-                                                       solo_repository=solo_repository).items()
+                                                       solo_repository=solo_repository, council=council,
+                                                       workspace_mode=workspace_mode).items()
     ]
 
 
-def file_path(root: Path, relative: str, *, repository_task=False) -> Path:
+def file_path(root: Path, relative: str, *, repository_task=False, council=False) -> Path:
     path = Path(relative)
     if path.is_absolute() or ".." in path.parts or len(relative) > 500:
         raise ValueError("Use a relative path inside the workspace.")
-    reserved = {".git"} if repository_task else {".git", "spec.md"}
+    reserved = {".git"} if (repository_task or council) else {".git", "spec.md"}
     if any(part.casefold() in reserved for part in path.parts):
-        raise ValueError("Use the dedicated Git and SPEC.md tools.")
-    if repository_task and ("\\" in relative or any(ord(char) < 32 or ord(char) == 127 for char in relative)):
+        raise ValueError("Use the dedicated Git tools." if council else "Use the dedicated Git and SPEC.md tools.")
+    if (repository_task or council) and ("\\" in relative or any(ord(char) < 32 or ord(char) == 127 for char in relative)):
         raise ValueError("Use a relative repository path without control characters or backslashes.")
     target = root
     for part in path.parts:
@@ -225,15 +342,15 @@ def file_path(root: Path, relative: str, *, repository_task=False) -> Path:
 
 
 def workspace_action(root, name, args, *, write=False, custom=False, repository_task=False, targeted_workspace=False,
-                     tier1=False):
-    target = file_path(root, args["path"], repository_task=repository_task)
+                     tier1=False, council=False, workspace_mode=None):
+    target = file_path(root, args["path"], repository_task=repository_task, council=council)
     if name == "workspace_search":
-        return workspace_search(root, target, args["query"], args["mode"], repository_task=repository_task,
-                                tier1=tier1, case_sensitive=args.get("caseSensitive", True))
+        return workspace_search(root, target, args["query"], args["mode"], repository_task=repository_task or council,
+                                tier1=tier1 or council, case_sensitive=args.get("caseSensitive", True))
     if name == "workspace_list":
         if not target.is_dir():
             raise ValueError("Directory not found.")
-        hidden = {".git", "node_modules", ".next"} | (set() if repository_task else {"spec.md"})
+        hidden = {".git", "node_modules", ".next"} | (set() if (repository_task or council) else {"spec.md"})
         entries = [
             {"name": item.name, "type": "directory" if item.is_dir() else "file"}
             for item in sorted(target.iterdir())
@@ -244,15 +361,15 @@ def workspace_action(root, name, args, *, write=False, custom=False, repository_
         if not target.is_file():
             raise ValueError("File not found.")
         offset = args.get("offset", 0)
-        start_line = args.get("startLine", 0) if tier1 and name == "workspace_read" else 0
-        end_line = args.get("endLine", 0) if tier1 and name == "workspace_read" else 0
+        start_line = args.get("startLine", 0) if (tier1 or council) and name == "workspace_read" else 0
+        end_line = args.get("endLine", 0) if (tier1 or council) and name == "workspace_read" else 0
         if offset < 0 or start_line < 0 or end_line < 0:
             raise ValueError("Use nonnegative line numbers and byte offsets.")
-        chunk_bytes = 16000 if tier1 else 8000
+        chunk_bytes = 16000 if (tier1 or council) else 8000
         revision = None
         whole_file = None
         with target.open("rb") as stream:
-            if targeted_workspace and os.fstat(stream.fileno()).st_size <= EDIT_FILE_BYTES:
+            if (targeted_workspace or council) and os.fstat(stream.fileno()).st_size <= EDIT_FILE_BYTES:
                 candidate = stream.read(EDIT_FILE_BYTES + 1)
                 if len(candidate) <= EDIT_FILE_BYTES and b"\0" not in candidate:
                     whole_file = candidate
@@ -301,21 +418,25 @@ def workspace_action(root, name, args, *, write=False, custom=False, repository_
         result = {"content": chunk, "nextOffset": offset + len(chunk.encode("utf-8")) if more else None}
         if revision is not None:
             result["revision"] = revision
-            if tier1 and whole_file is not None:
+            if (tier1 or council) and whole_file is not None:
                 result["totalLines"] = whole_file.count(b"\n") + (1 if whole_file and not whole_file.endswith(b"\n") else 0)
         return result
     if not write:
         raise ChorusError("FORBIDDEN", "The judge checkout is read-only through file tools.", 403)
     if name == "workspace_edit":
-        validate_write_path(args["path"], custom=custom, repository_task=repository_task)
-        return edit_workspace_file(target, args, tier1=tier1)
-    if repository_task and name in {"workspace_delete", "workspace_rename"}:
+        validate_write_path(args["path"], custom=custom, repository_task=repository_task, council=council, workspace_mode=workspace_mode)
+        return edit_workspace_file(target, args, tier1=tier1 or council)
+    if (repository_task or council) and name in {"workspace_delete", "workspace_rename"}:
+        if council:
+            validate_write_path(args["path"], custom=False, repository_task=False, council=True, workspace_mode=workspace_mode)
         if name == "workspace_delete":
             if target.exists() and not target.is_file():
                 raise ValueError("Choose a regular file to delete.")
             target.unlink(missing_ok=True)
             return {"path": args["path"]}
-        destination = file_path(root, args["destination"], repository_task=True)
+        if council:
+            validate_write_path(args["destination"], custom=False, repository_task=False, council=True, workspace_mode=workspace_mode)
+        destination = file_path(root, args["destination"], repository_task=repository_task, council=council)
         if target.exists() or not destination.is_file():
             if not target.is_file() or destination.exists():
                 raise ValueError("Move a regular file to an unused repository path.")
@@ -323,14 +444,14 @@ def workspace_action(root, name, args, *, write=False, custom=False, repository_
             target.rename(destination)
         return {"path": args["path"], "destination": args["destination"]}
     content = args["content"].encode("utf-8")
-    if custom or repository_task or targeted_workspace:
-        validate_write_path(args["path"], custom=custom, repository_task=repository_task)
+    if custom or repository_task or targeted_workspace or council:
+        validate_write_path(args["path"], custom=custom, repository_task=repository_task, council=council, workspace_mode=workspace_mode)
         if len(content) > 120000 or b"\0" in content:
             raise ValueError("Write UTF-8 text of at most 120 KB without NUL characters.")
     elif len(content) > 120000 or not args["path"].startswith(("frontend/", "backend/")):
         raise ValueError("Write at most 120 KB to a file inside frontend/ or backend/.")
     result = {"path": args["path"], "bytes": len(content)}
-    if targeted_workspace:
+    if targeted_workspace or council:
         if target.exists() and not target.is_file():
             raise ValueError("Choose a regular file to write.")
         changed = True
@@ -345,8 +466,12 @@ def workspace_action(root, name, args, *, write=False, custom=False, repository_
     return result
 
 
-def validate_write_path(path, *, custom, repository_task):
-    if custom:
+def validate_write_path(path, *, custom, repository_task, council=False, workspace_mode=None):
+    if council:
+        resolved = experiment_output_path(path)
+        if workspace_mode == "deliverables" and resolved.parts[0] != "deliverables":
+            raise ValueError("Write files inside deliverables/ for a deliverables workspace.")
+    elif custom:
         experiment_output_path(path)
     elif not repository_task and not path.startswith(("frontend/", "backend/")):
         raise ValueError("Write files inside frontend/ or backend/.")

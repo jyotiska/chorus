@@ -71,6 +71,29 @@ def board_text(text: str, agents, *, use_ids=False) -> tuple[str, list[str]]:
     return text, list(dict.fromkeys(mentioned))
 
 
+COUNCIL_BOARD_MAX_CHARS = 2000
+
+
+def council_board_text(text: str, agents, *, max_chars: int = COUNCIL_BOARD_MAX_CHARS) -> tuple[str, list[str]]:
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned or len(cleaned) > max_chars:
+        raise ValueError(f"Board post must be between 1 and {max_chars} characters.")
+    if any((ord(ch) < 32 and ch not in {"\n", "\t"}) or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Board post cannot contain control characters.")
+    roster = {agent.id.lower(): agent for agent in agents}
+    mentioned: list[str] = []
+
+    def replace(match):
+        agent = roster.get(match[1].lower())
+        if agent is None:
+            return match[0]
+        mentioned.append(agent.id)
+        return "@" + agent.id
+
+    cleaned = re.sub(r"(?<![\w@])@([A-Za-z][A-Za-z0-9-]*)", replace, cleaned)
+    return cleaned, list(dict.fromkeys(mentioned))
+
+
 class ToolRuntime:
     def __init__(self, repository):
         self.repo = repository

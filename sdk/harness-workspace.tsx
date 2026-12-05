@@ -19,7 +19,12 @@ import styles from "./harness-workspace.module.css";
 const client = new HarnessClient();
 const legacyClient = new ChorusClient();
 const storageKey = "chorus.harness.session";
-const labels: Record<string, string> = { queued: "Ready", running: "Working", waiting_model: "Waiting for model", waiting_lock: "Waiting for canvas", paused: "Paused", finished: "Finished", capped: "Turn cap reached", failed: "Failed" };
+const labels: Record<string, string> = { queued: "Ready", running: "Working", waiting_model: "Waiting for model", waiting_lock: "Waiting for canvas", paused: "Paused", idle: "Idle", finished: "Finished", capped: "Turn cap reached", failed: "Failed" };
+
+export function isCouncilSession(snapshot: Pick<HarnessSnapshot, "engineVersion" | "experiment">): boolean {
+  if (snapshot.experiment?.deepswe) return false;
+  return snapshot.experiment?.rubric === "council-v1" || snapshot.engineVersion.startsWith("council-");
+}
 const money = (value: number) => `$${value.toFixed(6)}`;
 const unknownValue = <span className="chorus-unknown" title="Unknown: the provider did not report this value">—<span className={styles.srOnly}> Unknown</span></span>;
 const number = (value: number) => value.toLocaleString();
@@ -312,6 +317,15 @@ function Profile({ agent, showHeader = true }: { agent: Persona; showHeader?: bo
         <dt>Traits</dt><dd>{agent.traits.join(" · ")}</dd>
         <dt>Strengths</dt><dd>{agent.strengths}</dd>
         <dt>Weaknesses</dt><dd>{agent.weaknesses}</dd>
+        {"ownershipLane" in agent && agent.ownershipLane && <><dt>Ownership lane</dt><dd>{agent.ownershipLane}</dd></>}
+        {"initialTodos" in agent && agent.initialTodos && agent.initialTodos.length > 0 && (
+          <>
+            <dt>Starter todos</dt>
+            <dd>
+              <ul>{agent.initialTodos.map((item, idx) => <li key={idx}>{item}</li>)}</ul>
+            </dd>
+          </>
+        )}
         {"systemPrompt" in agent && <><dt>System prompt</dt><dd>{agent.systemPrompt}</dd></>}
       </dl>
     </>}
@@ -1195,12 +1209,15 @@ export function ExperimentRepositoryView({ snapshot, visible = true }: { snapsho
 type AgentState = { label: string; tone: "idle" | "active" | "waiting" | "blocked" | "failed" | "finished" };
 const benchmarkAgentTones: Record<HarnessSnapshot["workers"][number]["state"], AgentState["tone"]> = {
   queued: "idle", running: "active", waiting_model: "waiting", waiting_lock: "waiting", paused: "waiting",
-  finished: "finished", capped: "finished", failed: "failed",
+  idle: "finished", finished: "finished", capped: "finished", failed: "failed",
 };
 
 function experimentWorkerStatus(snapshot: HarnessSnapshot, worker: HarnessSnapshot["workers"][number], planned: boolean): AgentState {
   const phase = snapshot.experiment?.phase;
+  const council = isCouncilSession(snapshot);
   if (worker.state === "failed") return { label: "Failed", tone: "failed" };
+  if (worker.state === "idle") return { label: "Idle", tone: "finished" };
+  if (worker.state === "capped") return { label: council ? "Limit reached" : "Capped", tone: "blocked" };
   if (phase === "plan" && (planned || worker.state === "finished")) return { label: "Finished planning", tone: "finished" };
   if (worker.state === "finished") return { label: "Build finished", tone: "finished" };
   if (snapshot.status === "killed" || snapshot.status === "stopped") return { label: "Stopped", tone: "idle" };
@@ -1223,7 +1240,7 @@ function AgentStatus({ state }: { state: AgentState }) {
 }
 
 function isCurrentTask(snapshot: HarnessSnapshot, worker: HarnessSnapshot["workers"][number]) {
-  return snapshot.status === "running" && !["finished", "failed", "paused"].includes(worker.state);
+  return snapshot.status === "running" && !["finished", "idle", "failed", "paused"].includes(worker.state);
 }
 
 function taskLabel(item: ListItem) {
@@ -1242,7 +1259,8 @@ const rosterFilters = ["All", "Needs attention", "Finished"] as const;
 function ParticipantsRoster({ snapshot, select }: { snapshot: HarnessSnapshot; select: (id: string) => void }) {
   const [filter, setFilter] = useState<typeof rosterFilters[number]>("All");
   const experiment = snapshot.experiment;
-  const spec = experiment ? snapshot.canvas : "";
+  const council = isCouncilSession(snapshot);
+  const spec = experiment && !council ? snapshot.canvas : "";
   const document = useMemo(() => spec ? specParser.parse(spec).children : [], [spec]);
   const taskStart = document.findIndex((node) => specHeading(node, 2) === "Task Distribution");
   const history = document.findIndex((node) => specHeading(node, 2) === "Change log");
@@ -1265,31 +1283,39 @@ function ParticipantsRoster({ snapshot, select }: { snapshot: HarnessSnapshot; s
     <div className={styles.panelHeading}><h2>Participants</h2></div>
     <div className={styles.rosterFilters} role="group" aria-label="Filter participants">
       {rosterFilters.map((item) => <button key={item} type="button" aria-pressed={filter === item} onClick={() => setFilter(item)}>
-        {item} <span>{subsets[item].length}</span>
+        {item === "Finished" && council ? "Idle" : item} <span>{subsets[item].length}</span>
       </button>)}
     </div>
     {subsets[filter].length ? <ul className={styles.participantList} role="list">
       {subsets[filter].map(({ agent, worker, status, needsAttention }) => {
-        const items = checklists.get(agent.id);
-        const total = items?.length;
-        const completed = items?.filter(({ checked }) => checked).length ?? 0;
+        const councilTodos = worker.todos ?? [];
+        const items = council ? undefined : checklists.get(agent.id);
+        const total = council ? councilTodos.length : items?.length;
+        const completed = council
+          ? councilTodos.filter((item) => item.status === "done").length
+          : items?.filter(({ checked }) => checked).length ?? 0;
+        const nextCouncilTodo = council
+          ? councilTodos.find((item) => item.status === "in_progress") ?? councilTodos.find((item) => item.status === "pending")
+          : undefined;
         const next = items?.find(({ checked }) => !checked);
         const reported = worker.currentTask;
-        const activity = reported || (next ? taskLabel(next) : "");
-        const showReason = worker.reason && (needsAttention || status.tone === "waiting");
+        const activity = reported || (council ? (nextCouncilTodo?.content ?? "") : (next ? taskLabel(next) : ""));
+        const lane = council ? (worker.ownershipLane || ("ownershipLane" in agent ? agent.ownershipLane : undefined)) : undefined;
+        const showReason = worker.reason && (needsAttention || status.tone === "waiting" || (council && worker.state === "idle"));
         const progressStop = worker.planningStop ?? worker.buildStop;
         return <li key={agent.id}><button type="button" className={styles.participantRow} onClick={() => select(agent.id)}>
           <span aria-hidden="true"><AgentAvatar agent={agent} agents={snapshot.agents} size={28} /></span>
           <span className={styles.participantBody}>
             <span className={styles.participantHeading}><strong>{agent.name}</strong><AgentStatus state={status} /></span>
-            {activity && <span className={styles.participantActivity}>{reported ? !isCurrentTask(snapshot, worker) && <small>Last task · </small> : <small>Open task · </small>}{activity}</span>}
+            {lane && <span className={styles.participantActivity}><small>Lane · </small>{lane}</span>}
+            {activity && <span className={styles.participantActivity}>{reported ? !isCurrentTask(snapshot, worker) && <small>Last task · </small> : <small>{nextCouncilTodo?.status === "in_progress" ? "In progress · " : "Open task · "}</small>}{activity}</span>}
             {showReason && <span className={styles.participantReason} data-tone={status.tone}>{worker.reason}</span>}
             {needsAttention && progressStop && <span className={styles.participantReason}>
               {number(progressStop.calls)} calls this attempt · {worker.buildStop ? "Last progress" : "Last new evidence"} <Timestamp value={progressStop.lastProgressAt} format="relative" />
             </span>}
             {experiment ? <span className={styles.participantTasks}>
-              {total ? <><span>{completed}/{total} checked off</span>{completed < total && <span>{total - completed} open</span>}</>
-                : total === 0 ? "No tasks assigned" : "View tasks"}
+              {total ? <><span>{completed}/{total} {council ? "todos done" : "checked off"}</span>{completed < total && <span>{total - completed} open</span>}</>
+                : total === 0 ? (council ? "No todos yet" : "No tasks assigned") : "View tasks"}
               <span aria-hidden="true" className={styles.participantArrow}>›</span>
             </span> : <span className={styles.participantTurn}>
               <span>Turn {worker.currentTurnIndex}/{snapshot.config.maxTurnsPerAgent} · {worker.turnsCompleted} completed</span>
@@ -1300,19 +1326,21 @@ function ParticipantsRoster({ snapshot, select }: { snapshot: HarnessSnapshot; s
         </button></li>;
       })}
     </ul> : <p className={styles.participantEmpty}>
-      {filter === "Needs attention" ? "No blocked or failed agents." : "No agents have finished this phase yet."}
+      {filter === "Needs attention" ? "No blocked or failed agents." : council ? "No idle agents yet." : "No agents have finished this phase yet."}
     </p>}
   </section>;
 }
 
 function AgentTasks({ snapshot, agent }: { snapshot: HarnessSnapshot; agent: Persona }) {
-  const { id, canvasVersion, experiment } = snapshot;
+  const { id, canvasVersion, revision, experiment } = snapshot;
+  const council = isCouncilSession(snapshot);
   const [tasks, setTasks] = useState<ExperimentTasks>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const worker = snapshot.workers.find((item) => item.agentId === agent.id)!;
   const completion = (experiment?.planningCompletions ?? experiment?.votes)?.find((item) => item.agentId === agent.id);
   const legacyVote = experiment?.planningCompletions == null;
+  const refreshKey = council ? revision : canvasVersion;
   useEffect(() => {
     let current = true;
     void client.agentTasks(id, agent.id).then((value) => {
@@ -1321,12 +1349,16 @@ function AgentTasks({ snapshot, agent }: { snapshot: HarnessSnapshot; agent: Per
       if (current) setError(error instanceof Error ? error.message : "Could not load this agent’s tasks.");
     });
     return () => { current = false; };
-  }, [id, agent.id, canvasVersion, attempt]);
+  }, [id, agent.id, refreshKey, attempt]);
+
+  const councilTodos = council ? (tasks?.todos ?? worker.todos ?? []) : [];
+  const lane = council ? (tasks?.ownershipLane ?? worker.ownershipLane ?? ("ownershipLane" in agent ? agent.ownershipLane : undefined)) : undefined;
 
   return <section className={styles.agentTasks}>
     <dl className={styles.taskDetails}>
+      {lane && <div><dt>Ownership lane</dt><dd>{lane}</dd></div>}
       {worker.currentTask && <div><dt>{isCurrentTask(snapshot, worker) ? "Current task" : "Last task"}</dt><dd>{worker.currentTask}</dd></div>}
-      {worker.reason && <div><dt>{experimentWorkerStatus(snapshot, worker, !!completion).tone === "blocked" ? "Blocker" : "Agent note"}</dt><dd>{worker.reason}</dd></div>}
+      {worker.reason && <div><dt>{experimentWorkerStatus(snapshot, worker, !!completion).tone === "blocked" ? "Blocker" : council && worker.state === "idle" ? "Idle summary" : "Agent note"}</dt><dd>{worker.reason}</dd></div>}
       {worker.planningStop && <>
         <div><dt>Calls this planning attempt</dt><dd>{number(worker.planningStop.calls)}</dd></div>
         <div><dt>Last new planning evidence</dt><dd><Timestamp value={worker.planningStop.lastProgressAt} /></dd></div>
@@ -1340,14 +1372,29 @@ function AgentTasks({ snapshot, agent }: { snapshot: HarnessSnapshot; agent: Per
         <div><dt>Recovery calls</dt><dd>{number(worker.buildStop.recoveryCalls)}</dd></div>
         <div><dt>Last Build progress</dt><dd><Timestamp value={worker.buildStop.lastProgressAt} /></dd></div>
       </>}
-      {completion && <div><dt>{legacyVote ? "Planning vote" : "Planning"}</dt><dd>{legacyVote ? "Voted complete" : "Finished"} at SPEC.md v{completion.specRevision}</dd></div>}
+      {!council && completion && <div><dt>{legacyVote ? "Planning vote" : "Planning"}</dt><dd>{legacyVote ? "Voted complete" : "Finished"} at SPEC.md v{completion.specRevision}</dd></div>}
     </dl>
-    <h3>Assigned tasks {tasks && <small>SPEC.md v{tasks.revision}</small>}</h3>
+    <h3>{council ? "Todos" : <>Assigned tasks {tasks && <small>SPEC.md v{tasks.revision}</small>}</>}</h3>
     {error && <div className={styles.viewError}>
       <RecordError message={error} />
       <button type="button" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry tasks</button>
     </div>}
-    {tasks ? tasks.markdown ? <>
+    {council ? (
+      councilTodos.length > 0 ? <>
+        <p role="status">
+          {councilTodos.filter((item) => item.status === "done").length} done · {councilTodos.filter((item) => item.status !== "done").length} open
+        </p>
+        <ul role="list">
+          {councilTodos.map((item) => (
+            <li key={item.id}>
+              <strong>[{item.status === "done" ? "done" : item.status === "in_progress" ? "in progress" : "pending"}]</strong>{" "}
+              {item.content}
+              {item.addedBy && <small> · requested by @{item.addedBy}</small>}
+            </li>
+          ))}
+        </ul>
+      </> : <p className={styles.muted}>No todos recorded yet.</p>
+    ) : tasks ? tasks.markdown ? <>
       <p role="status">{tasks.total ? `${tasks.completed} checked off · ${tasks.total - tasks.completed} open` : "Completion status wasn’t recorded for this list."}</p>
       <Markdown taskGaps={worker.state === "finished" ? worker.remainingTasks : []}>{tasks.markdown}</Markdown>
     </> :
@@ -1406,7 +1453,7 @@ function AgentInspector({ snapshot, agent, usage, usageLoaded, usageError, retry
   const experiment = snapshot.experiment;
   const defaultTab = experiment ? "Tasks" : "Profile";
   const [selectedTab, setTab] = useState(defaultTab);
-  const canReadSummaries = !experiment || snapshot.status === "completed" || snapshot.status === "killed";
+  const canReadSummaries = !experiment || snapshot.status === "completed" || snapshot.status === "killed" || snapshot.status === "idle";
   const { records, error, retry } = useRecords(snapshot, "summary", agent.id, canReadSummaries);
   const summaries = canReadSummaries ? records.filter(({ data }) => data.status === "available") : [];
   const tabNames = [...(experiment ? ["Tasks"] : []), "Profile", "Usage", ...(canReadSummaries && (summaries.length || error) ? ["Reasoning summaries"] : [])];
@@ -1492,6 +1539,7 @@ const contributionCriteria = ["Planning contribution", "Delivered contribution",
 const outcomes: Record<HarnessSnapshot["status"], string> = {
   ready: "Ready",
   running: "In progress",
+  idle: "Idle",
   reviewing: "Judging",
   paused: "Paused",
   completed: "Completed",

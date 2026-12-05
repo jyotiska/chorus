@@ -100,7 +100,7 @@ def usage_report(repository, sid):
     generation = [r for r in records if r.data.get("phase") == "team_generation"]
     participants = [r for r in records if r.agentId != "judge" and r.data.get("phase") != "team_generation"]
     judges = [r for r in records if r.agentId == "judge"]
-    end = datetime.fromisoformat(state.updatedAt) if state.status in {"completed", "stopped", "killed", "judge_failed", "verify_failed"} else datetime.now(timezone.utc)
+    end = datetime.fromisoformat(state.updatedAt) if state.status in {"completed", "stopped", "killed", "judge_failed", "verify_failed", "idle"} else datetime.now(timezone.utc)
     totals = dict(
         agents={a.id: aggregate([r for r in participants if r.agentId == a.id]) for a in state.agents},
         participants=aggregate(participants), judge=aggregate(judges), total=aggregate(records),
@@ -196,7 +196,7 @@ class Meter:
             def reserve(s):
                 w = next(w for w in s.workers if w.agentId == actor)
                 w.callsUsed += 1
-                w.state = "waiting_model" if w.state not in {"finished", "capped"} else w.state
+                w.state = "waiting_model" if w.state not in {"finished", "capped", "idle"} else w.state
             self.repo.change(sid, reserve, generation=generation)
         rid = str(uuid4())
         data = call_data(rid, phase, model, route, prompt_version or state.promptVersion, reasoning_effort=reasoning_effort)
@@ -314,7 +314,7 @@ class Meter:
 
     def _running(self, state, actor):
         worker = next(w for w in state.workers if w.agentId == actor)
-        if worker.state not in {"finished", "capped"}:
+        if worker.state not in {"finished", "capped", "idle"}:
             worker.state = "running"
 
     @staticmethod

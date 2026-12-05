@@ -51,7 +51,7 @@ def starter(tmp_path, monkeypatch):
 
 
 def create(svc, participants=PARTICIPANTS):
-    return svc.experiments.create(ExperimentConfig(problemId="todoist", participantIds=participants))
+    return svc.experiments.create(ExperimentConfig(problemId="todoist", participantIds=participants, mode="experiment"))
 
 
 def test_custom_brief_request_and_archive_round_trip(tmp_path, starter, model):
@@ -74,7 +74,7 @@ def test_custom_brief_request_and_archive_round_trip(tmp_path, starter, model):
             assert response.status_code == 400, response.text
             assert response.json()["code"] == "INVALID_REQUEST"
         assert client.get("/api/v2/sessions").json() == []
-        response = client.post("/api/v2/experiments", json={**selection, "customStatement": brief})
+        response = client.post("/api/v2/experiments", json={**selection, "customStatement": brief, "mode": "experiment"})
         assert response.status_code == 201, response.text
         created = response.json()
         sid = created["id"]
@@ -133,7 +133,7 @@ def test_generated_team_uses_selected_model_and_survives_restart(tmp_path, start
             assert client.get(f"/api/v2/assets/{agent['avatarId']}/portrait.svg").status_code == 200
 
     with TestClient(create_app(database, provider, pacing=0)) as client:
-        selection = {**setup, "teamGenerationId": team["id"], "participantIds": [team["agents"][0]["id"], "general-agent"]}
+        selection = {**setup, "teamGenerationId": team["id"], "participantIds": [team["agents"][0]["id"], "general-agent"], "mode": "experiment"}
         stale = client.post("/api/v2/experiments", json={**selection, "customStatement": brief + " Add a budget."})
         assert stale.status_code == 409
         forged = client.post("/api/v2/experiments", json={**selection, "participantIds": ["fake-id"]})
@@ -310,7 +310,7 @@ async def test_app_build_checkpoint_checks_latest_main_after_interim_limit(store
     checked = []
     svc = HarnessService(store, model)
     engine = svc.experiments
-    state = engine.create(ExperimentConfig(problemId="linear", participantIds=[frontend, backend]))
+    state = engine.create(ExperimentConfig(problemId="linear", participantIds=[frontend, backend], mode="experiment"))
     sid, generation = state.id, state.generation
 
     async def startup(sid, revision):
@@ -497,7 +497,7 @@ async def test_custom_travel_experiment_checks_frozen_deliverables_and_retries_j
     app.state.harness = svc
     try:
         run = svc.experiments.create(ExperimentConfig(problemId="other", customStatement=brief, participantIds=[actor],
-                                                     model="qwen3.5:4b-mlx", judgeModel="qwen3.5:0.8b-mlx"))
+                                                     model="qwen3.5:4b-mlx", judgeModel="qwen3.5:0.8b-mlx", mode="experiment"))
         command(svc, run.id, "start")
         failed = await wait_until(svc, run.id, lambda state: state.status in {"judge_failed", "paused", "completed"}, timeout=20)
         assert failed.status == "judge_failed", failed.error
@@ -675,7 +675,7 @@ async def test_luna_build_replays_complete_exchanges_beyond_old_history_limit(st
     svc = HarnessService(store, provider)
     try:
         sid = svc.experiments.create(ExperimentConfig(
-            problemId="todoist", participantIds=["general-agent"], model="gpt-6-luna",
+            problemId="todoist", participantIds=["general-agent"], model="gpt-6-luna", mode="experiment",
         )).id
         def start_build(state):
             state.status = "running"
@@ -718,7 +718,7 @@ async def test_preset_build_fits_complete_history_to_admission_budget(store, sta
     svc = HarnessService(store, provider)
     try:
         created = svc.experiments.create(ExperimentConfig(
-            problemId="todoist", participantIds=["frontend-engineer"], model=model,
+            problemId="todoist", participantIds=["frontend-engineer"], model=model, mode="experiment",
         ))
         suffix = BUILD_GUARD_VERSION + review_handoff.APP_VERSION + acceptance.VERSION
         assert created.engineVersion.endswith(BUILD_CONTEXT_VERSION + suffix)
@@ -787,7 +787,7 @@ async def test_preset_build_fits_jarvis_transport_at_the_meter_boundary(store, s
     try:
         actor = "frontend-engineer"
         sid = svc.experiments.create(ExperimentConfig(
-            problemId="todoist", participantIds=[actor], model=model,
+            problemId="todoist", participantIds=[actor], model=model, mode="experiment",
         )).id
 
         def start_build(state):
@@ -916,7 +916,7 @@ async def test_judge_uses_short_evidence_ids_and_repairs_corrupted_citations(sto
     svc = HarnessService(store, provider)
     try:
         sid = svc.experiments.create(ExperimentConfig(
-            problemId="other", customStatement="Write a handoff checklist.", participantIds=[actor],
+            problemId="other", customStatement="Write a handoff checklist.", participantIds=[actor], mode="experiment",
         )).id
 
         def start_build(state):
@@ -966,7 +966,7 @@ async def test_judge_resolves_only_matching_frozen_citation_aliases(store, start
     try:
         actor = "general-agent"
         sid = svc.experiments.create(ExperimentConfig(
-            problemId="other", customStatement="Write a short handoff checklist.", participantIds=[actor],
+            problemId="other", customStatement="Write a short handoff checklist.", participantIds=[actor], mode="experiment",
         )).id
 
         def start_build(state):
@@ -1512,7 +1512,7 @@ async def test_build_recovery_deadline_survives_engine_restart(store, monkeypatc
 
     running = HarnessService(store, provider)
     try:
-        state = running.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"]))
+        state = running.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"], mode="experiment"))
         command(running, state.id, "start")
         await asyncio.wait_for(waiting.wait(), timeout=6)
         saved = running.repo.get(state.id).workers[0].buildRecovery

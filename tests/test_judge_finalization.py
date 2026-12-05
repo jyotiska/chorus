@@ -48,7 +48,7 @@ async def test_luna_uses_final_reserved_call_for_non_citation_validation(store, 
     provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=MODEL, provider="openai")])
     svc = HarnessService(store, provider)
     try:
-        run = svc.experiments.create(ExperimentConfig(problemId="todoist", participantIds=[ACTOR], model=MODEL))
+        run = svc.experiments.create(ExperimentConfig(problemId="todoist", participantIds=[ACTOR], model=MODEL, mode="experiment"))
         def legacy_judge(state):
             state.status = "running"
             state.engineVersion = state.engineVersion.replace(JUDGE_CITATION_VERSION, "")
@@ -131,7 +131,7 @@ async def test_application_judge_keeps_planning_evidence_after_long_inspection_a
     provider.catalog = SimpleNamespace(models=[SimpleNamespace(id=MODEL, provider="openai")])
     svc = HarnessService(store, provider)
     try:
-        run = svc.experiments.create(ExperimentConfig(problemId="linear", participantIds=actors, model=MODEL))
+        run = svc.experiments.create(ExperimentConfig(problemId="linear", participantIds=actors, model=MODEL, mode="experiment"))
 
         def failed_build(state):
             state.status = "running"
@@ -204,7 +204,7 @@ async def test_custom_judge_stops_repeat_inspection_and_rewrites_invalid_citatio
     svc = HarnessService(store, provider)
     try:
         run = svc.experiments.create(ExperimentConfig(
-            problemId="other", customStatement="Write an operator guide.", participantIds=[ACTOR], model=MODEL,
+            problemId="other", customStatement="Write an operator guide.", participantIds=[ACTOR], model=MODEL, mode="experiment",
         ))
         svc.repo.change(run.id, lambda state: setattr(state, "status", "running"), records=[commit, private])
         svc.experiments.freeze(run.id, run.generation)
@@ -243,7 +243,7 @@ async def test_ready_judge_report_marks_scores_with_only_invalid_citations_unass
     svc = HarnessService(store, provider)
     try:
         run = svc.experiments.create(ExperimentConfig(
-            problemId="other", customStatement="Write a guide.", participantIds=[ACTOR], model=MODEL,
+            problemId="other", customStatement="Write a guide.", participantIds=[ACTOR], model=MODEL, mode="experiment",
         ))
         svc.repo.change(run.id, lambda state: setattr(state, "status", "running"), records=[commit])
         svc.experiments.freeze(run.id, run.generation)
