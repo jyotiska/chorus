@@ -26,6 +26,65 @@ const languages: Record<string, Language> = {
   sql: "sql", ts: "typescript", tsx: "typescript", mts: "typescript", svg: "xml", xml: "xml", yaml: "yaml", yml: "yaml",
 };
 
+export function languageForPath(path: string): Language | undefined {
+  const name = path.split("/").pop() ?? path;
+  const suffix = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  return Object.hasOwn(languages, suffix) ? languages[suffix] : undefined;
+}
+
+export function fileTypeMeta(path: string): { label: string; tone: string } {
+  const name = (path.split("/").pop() ?? path).toLowerCase();
+  const suffix = name.includes(".") ? name.split(".").pop()! : "";
+  switch (suffix) {
+    case "py": return { label: "PY", tone: "py" };
+    case "ts": case "tsx": case "mts": return { label: "TS", tone: "ts" };
+    case "js": case "jsx": case "mjs": case "cjs": return { label: "JS", tone: "js" };
+    case "html": case "htm": return { label: "HTML", tone: "html" };
+    case "css": case "scss": return { label: "CSS", tone: "css" };
+    case "json": return { label: "JSON", tone: "json" };
+    case "md": case "markdown": return { label: "MD", tone: "md" };
+    case "sql": return { label: "SQL", tone: "sql" };
+    case "sh": case "bash": case "zsh": return { label: "SH", tone: "sh" };
+    case "yml": case "yaml": case "toml": return { label: "YML", tone: "yml" };
+    case "svg": case "png": case "jpg": case "jpeg": case "gif": case "webp": return { label: "IMG", tone: "img" };
+    default: return { label: "FILE", tone: "default" };
+  }
+}
+
+export function FileTypeBadge({ path, compact = false }: { path: string; compact?: boolean }) {
+  const { label, tone } = fileTypeMeta(path);
+  return (
+    <span
+      className={`${styles.fileTypeBadge}${compact ? ` ${styles.fileTypeBadgeCompact}` : ""}`}
+      data-ftype={tone}
+      aria-hidden="true"
+    >
+      {label}
+    </span>
+  );
+}
+
+export function useHighlightedCodeLines(lines: string[], path?: string): string[] | undefined {
+  const language = path ? languageForPath(path) : undefined;
+  const joined = language && lines.length > 0 && lines.length <= 1500 ? lines.join("\n") : "";
+  const [state, setState] = useState<{ language: Language; joined: string; html: string[] }>();
+  useEffect(() => {
+    if (!language || !joined) return;
+    let current = true;
+    const rawLines = joined.split("\n");
+    void Promise.all([import("highlight.js/lib/core"), grammars[language]()]).then(([{ default: engine }, grammar]) => {
+      if (!current) return;
+      if (!engine.getLanguage(language)) engine.registerLanguage(language, grammar.default);
+      const rendered = rawLines.map((line) => (
+        line ? engine.highlight(line, { language, ignoreIllegals: true }).value : ""
+      ));
+      setState({ language, joined, html: rendered });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [joined, language]);
+  return joined && state && state.language === language && state.joined === joined ? state.html : undefined;
+}
+
 function Code({ source, language }: { source: string; language?: Language }) {
   const [highlight, setHighlight] = useState<{ source: string; language: Language; html: string }>();
   useEffect(() => {

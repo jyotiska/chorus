@@ -1253,3 +1253,224 @@ async def test_council_webapp_app_checks_pass_fail_and_graceful_unavailable(tmp_
         assert failed["status"] == "failed"
         assert "console.error" in failed["detail"]
         assert failed["check"]["startup"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_council_live_record_visibility_vs_legacy_experiment(tmp_path, starter):
+    from chorus.harness.routes import visible
+
+    async def provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Done."))
+
+    db = str(tmp_path / "visibility.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        svc = client.app.state.harness
+        council_snap = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Build a live dashboard.",
+            "participantIds": ["frontend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+        }).json()
+        legacy_snap = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["frontend-engineer", "backend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "experiment",
+        }).json()
+        csid, lsid = council_snap["id"], legacy_snap["id"]
+
+        for sid in (csid, lsid):
+            svc.repo.change(sid, lambda s: (setattr(s, "status", "running"), setattr(s, "generation", 1)))
+            svc.repo.append(sid, "tool", "frontend-engineer", 0, {"name": "workspace_list", "result": {"entries": []}}, generation=1)
+            svc.repo.append(sid, "summary", "frontend-engineer", 0, {"status": "available", "decision": "Plan."}, generation=1)
+            svc.repo.append(sid, "conversation", "frontend-engineer", 0, {"role": "assistant", "content": "Working"}, generation=1)
+            svc.repo.append(sid, "output", "frontend-engineer", 0, {"text": "Done"}, generation=1)
+            svc.repo.append(sid, "request", "frontend-engineer", 0, {"messages": []}, generation=1)
+
+        # Council exposes tool, summary, conversation, output live while running (and paused), keeping request hidden
+        c_state = svc.repo.get(csid)
+        for kind in ("tool", "summary", "conversation", "output"):
+            assert visible(c_state, kind) is True
+            page = client.get(f"/api/v2/sessions/{csid}/records?kind={kind}").json()
+            assert len(page["records"]) == 1, f"expected live {kind} record for council-v1"
+        assert visible(c_state, "request") is False
+        assert client.get(f"/api/v2/sessions/{csid}/records?kind=request").json()["records"] == []
+
+        svc.repo.change(csid, lambda s: setattr(s, "status", "paused"))
+        assert visible(svc.repo.get(csid), "tool") is True
+        assert len(client.get(f"/api/v2/sessions/{csid}/records?kind=tool").json()["records"]) == 1
+
+        # Legacy experiment-v4 strictly hides PRIVATE_DURING_EXPERIMENT while running and reviewing
+        l_state = svc.repo.get(lsid)
+        for kind in ("tool", "summary", "conversation", "output", "request"):
+            assert visible(l_state, kind) is False
+            page = client.get(f"/api/v2/sessions/{lsid}/records?kind={kind}").json()
+            assert page["records"] == [], f"legacy running experiment must hide {kind}"
+
+        svc.repo.change(lsid, lambda s: setattr(s, "status", "reviewing"))
+        assert visible(svc.repo.get(lsid), "tool") is False
+        assert client.get(f"/api/v2/sessions/{lsid}/records?kind=tool").json()["records"] == []
+
+        svc.repo.change(lsid, lambda s: setattr(s, "status", "completed"))
+        assert visible(svc.repo.get(lsid), "tool") is True
+        assert len(client.get(f"/api/v2/sessions/{lsid}/records?kind=tool").json()["records"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_council_tool_trace_metadata_and_bounded_diffs(tmp_path, starter):
+    async def provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Done."))
+
+    db = str(tmp_path / "trace.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        svc = client.app.state.harness
+        created = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Build a canvas game.",
+            "participantIds": ["frontend-engineer", "qa-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+            "workspaceMode": "deliverables",
+        }).json()
+        sid = created["id"]
+        svc.repo.change(sid, lambda s: (
+            setattr(s, "status", "running"),
+            setattr(s, "generation", 1),
+            setattr(s.workers[0], "state", "running"),
+        ))
+
+        # 1. workspace_write -> addedLines + unified diff
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("workspace_write", path="deliverables/game.js", content="const fps = 60;\nfunction tick() {\n  requestAnimationFrame(tick);\n}\n"),
+            str(uuid4()),
+        )
+        # 2. workspace_read with line range
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("workspace_read", path="deliverables/game.js", startLine=1, endLine=3),
+            str(uuid4()),
+        )
+        # 3. workspace_list
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("workspace_list", path="deliverables"),
+            str(uuid4()),
+        )
+        # 4. workspace_search
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("workspace_search", path="deliverables", query="requestAnimationFrame", mode="text"),
+            str(uuid4()),
+        )
+        # 5. workspace_edit -> before/after diff with + and - lines
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("workspace_edit", path="deliverables/game.js", oldText="const fps = 60;", newText="const fps = 120;\nconst paused = false;"),
+            str(uuid4()),
+        )
+        # 6. Large file write -> diff bounded <= 8000 bytes with diffTruncated=True
+        big_lines = "\n".join(f"export const item_{i} = 'value-{i:04d}-padding-for-size-check';" for i in range(250)) + "\n"
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("workspace_write", path="deliverables/big.js", content=big_lines),
+            str(uuid4()),
+        )
+        # 7. todo_write & todo_read
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("todo_write", todos=[
+                {"id": "t1", "content": "Build loop", "status": "done"},
+                {"id": "t2", "content": "Polish HUD", "status": "in_progress"},
+            ]),
+            str(uuid4()),
+        )
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("todo_read", scope="all"),
+            str(uuid4()),
+        )
+        # 8. board_write with channel, mention, and taskRequests
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("board_write", text="Loop ready @qa-engineer please verify.", channel="general",
+                 taskRequests=[{"to": "qa-engineer", "task": "Verify loop frame timing"}]),
+            str(uuid4()),
+        )
+        # 9. git_commit -> pr_open -> pr_merge
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("git_commit", message="Add game loop and assets"),
+            str(uuid4()),
+        )
+        pr = svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("pr_open", description="Initial game loop PR", tasks=[]),
+            str(uuid4()),
+        )
+        svc.experiments.handle(
+            sid, "frontend-engineer", 1, "build",
+            tool("pr_merge", id=pr["id"]),
+            str(uuid4()),
+        )
+
+        # Fetch live tool records via HTTP API while session is still running!
+        tool_records = client.get(f"/api/v2/sessions/{sid}/records?kind=tool&agent=frontend-engineer").json()["records"]
+        by_name = {}
+        for rec in tool_records:
+            by_name.setdefault(rec["data"]["name"], []).append(rec["data"])
+
+        write_small, write_big = by_name["workspace_write"]
+        assert write_small["trace"]["path"] == "deliverables/game.js"
+        assert write_small["trace"]["addedLines"] == 4
+        assert write_small["trace"]["removedLines"] == 0
+        assert "+const fps = 60;" in write_small["trace"]["diff"]
+        assert write_small["trace"]["diffTruncated"] is False
+
+        assert write_big["trace"]["path"] == "deliverables/big.js"
+        assert write_big["trace"]["addedLines"] == 250
+        assert write_big["trace"]["diffTruncated"] is True
+        assert len(write_big["trace"]["diff"].encode("utf-8")) <= 8_000
+
+        read_trace = by_name["workspace_read"][0]["trace"]
+        assert read_trace["path"] == "deliverables/game.js"
+        assert read_trace["startLine"] == 1
+        assert read_trace["endLine"] == 3
+        assert read_trace["offset"] == 0
+
+        list_trace = by_name["workspace_list"][0]["trace"]
+        assert list_trace["path"] == "deliverables"
+        assert list_trace["entryCount"] >= 1
+
+        search_trace = by_name["workspace_search"][0]["trace"]
+        assert search_trace["query"] == "requestAnimationFrame"
+        assert search_trace["mode"] == "text"
+        assert search_trace["matchCount"] == 1
+
+        edit_trace = by_name["workspace_edit"][0]["trace"]
+        assert edit_trace["path"] == "deliverables/game.js"
+        assert edit_trace["addedLines"] == 2
+        assert edit_trace["removedLines"] == 1
+        assert "-const fps = 60;" in edit_trace["diff"]
+        assert "+const fps = 120;" in edit_trace["diff"]
+        assert edit_trace["diffTruncated"] is False
+
+        assert by_name["todo_write"][0]["trace"] == {"completed": 1, "total": 2}
+        assert by_name["todo_read"][0]["trace"]["scope"] == "all"
+
+        board_trace = by_name["board_write"][0]["trace"]
+        assert board_trace["channel"] == "general"
+        assert "qa-engineer" in board_trace["mentionedAgentIds"]
+        assert board_trace["taskRequests"][0]["to"] == "qa-engineer"
+        assert "Loop ready" in board_trace["preview"]
+
+        commit_trace = by_name["git_commit"][0]["trace"]
+        assert commit_trace["subject"] == "Add game loop and assets"
+        assert commit_trace["changedFileCount"] == 2
+        assert len(commit_trace["commit"]) == 40
+
+        merge_trace = by_name["pr_merge"][0]["trace"]
+        assert merge_trace["prId"] == pr["id"]
+        assert merge_trace["status"] == "merged"
+        assert len(merge_trace["commit"]) == 40

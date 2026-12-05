@@ -932,7 +932,7 @@ test.describe("200 percent desktop reflow", () => {
 
   test("agent details keep long summary history usable at a 200 percent reflow width", async ({ page, request }) => {
     const response = await request.post("/api/chorus/v2/experiments", {
-      data: { problemId: "todoist", participantIds: ["general-agent"], model: "qwen3.5:4b-mlx" },
+      data: { problemId: "todoist", participantIds: ["general-agent"], model: "qwen3.5:4b-mlx", mode: "experiment" },
     });
     expect(response.status()).toBe(201);
     const run: HarnessSnapshot = await response.json();
@@ -1374,4 +1374,262 @@ test("council-v1 Observatory | Split | Preview | Code, live Split iframe persist
   await reloadPill.click();
   await expect(frame.getByRole("heading", { name: "Orbit Dossier v2" })).toBeVisible({ timeout: 10000 });
   await expect(frame.locator("#module-status")).toHaveText("JSON loaded: mars-orbiter");
+});
+
+test("council-v1 docked Right Harness Inspector, switcher strip, live todos, grouped trace, inline diffs, and Jump to Code", async ({ page, request }) => {
+  const createdResp = await request.post("/api/chorus/v2/experiments", {
+    data: {
+      problemId: "other",
+      customStatement: "Build a neon arcade game with smooth requestAnimationFrame loop.",
+      participantIds: ["frontend-engineer", "qa-engineer"],
+      model: "qwen3.5:4b-mlx",
+      mode: "council-v1",
+      workspaceMode: "deliverables",
+    },
+  });
+  expect(createdResp.status()).toBe(201);
+  const run: HarnessSnapshot = await createdResp.json();
+  const nowIso = new Date().toISOString();
+  run.status = "running";
+  run.workers[0].state = "running";
+  run.workers[0].turnStartedAt = new Date(Date.now() - 18_000).toISOString();
+  run.workers[0].ownershipLane = "deliverables/ interactive UI and game loop";
+  run.workers[0].todos = [
+    { id: "t1", content: "Scaffold canvas layout", status: "done", addedBy: null },
+    { id: "t2", content: "Tune 120fps physics loop", status: "in_progress", addedBy: "human" },
+    { id: "t3", content: "Add keyboard accessibility", status: "pending", addedBy: "qa-engineer" },
+  ];
+  run.workers[1].state = "idle";
+  run.workers[1].ownershipLane = "deliverables/ QA and frame verification";
+  run.workers[1].todos = [
+    { id: "t1", content: "Verify frame pacing", status: "done", addedBy: null },
+  ];
+
+  const sampleDiff = [
+    "diff --git a/deliverables/game.js b/deliverables/game.js",
+    "--- a/deliverables/game.js",
+    "+++ b/deliverables/game.js",
+    "@@ -1,3 +1,4 @@",
+    "-const fps = 60;",
+    "+const fps = 120;",
+    "+const paused = false;",
+    " function tick() {",
+    "   requestAnimationFrame(tick);",
+    " }",
+  ].join("\n");
+
+  const feTools: HarnessRecord[] = [
+    {
+      id: "tool:1", sequence: 1, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "workspace_list",
+        result: { entries: [{ name: "index.html", type: "file" }, { name: "game.js", type: "file" }] },
+        trace: { path: "deliverables", entryCount: 2 },
+      },
+    },
+    {
+      id: "tool:2", sequence: 2, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "workspace_read",
+        result: { content: "<!doctype html>\n<html><body><canvas id='game'></canvas></body></html>", startLine: 1, endLine: 120 },
+        trace: { path: "deliverables/index.html", startLine: 1, endLine: 120, offset: 0 },
+      },
+    },
+    {
+      id: "tool:3", sequence: 3, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "workspace_search",
+        result: { matches: [{ path: "deliverables/game.js", line: 4, excerpt: "requestAnimationFrame(tick);" }] },
+        trace: { path: "deliverables", query: "requestAnimationFrame", mode: "text", matchCount: 4 },
+      },
+    },
+    {
+      id: "tool:4", sequence: 4, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "workspace_edit",
+        result: { path: "deliverables/game.js", changed: true },
+        trace: { path: "deliverables/game.js", addedLines: 2, removedLines: 1, diff: sampleDiff, diffTruncated: false },
+      },
+    },
+    {
+      id: "tool:5", sequence: 5, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "pr_merge",
+        result: { id: "pr42deadbeef", status: "merged", mergedCommit: "8e84204abcdef1234567890abcdef12345678901" },
+        trace: { prId: "pr42deadbeef", status: "merged", commit: "8e84204abcdef1234567890abcdef12345678901", description: "Upgrade game loop" },
+      },
+    },
+    {
+      id: "tool:6", sequence: 6, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "app_checks_run",
+        result: { status: "passed", detail: "Loaded cleanly with zero console errors." },
+        trace: { checkId: "webapp_smoke", commit: "8e84204abcdef1234567890abcdef12345678901", status: "passed" },
+      },
+    },
+    {
+      id: "tool:7", sequence: 7, kind: "tool", agentId: "frontend-engineer", turn: 0, createdAt: nowIso,
+      data: {
+        name: "board_write",
+        result: { text: "Loop ready @qa-engineer" },
+        trace: { channel: "general", mentionedAgentIds: ["qa-engineer"], taskRequests: [], preview: "Loop ready @qa-engineer" },
+      },
+    },
+  ];
+
+  const endpoint = `**/api/chorus/v2/sessions/${run.id}`;
+  await page.route(endpoint, (route) => route.fulfill({ json: run }));
+  await page.route(`${endpoint}/events?*`, (route) => route.fulfill({
+    contentType: "text/event-stream", body: ": keepalive\n\n",
+  }));
+  await page.route(`${endpoint}/records?*`, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const kind = query.get("kind");
+    const agent = query.get("agent");
+    const after = Number(query.get("after") || "0");
+    if (kind === "tool" && agent === "frontend-engineer") {
+      const records = feTools.filter((r) => r.sequence > after);
+      return route.fulfill({ json: { records, cursor: records.at(-1)?.sequence ?? after, highWater: 7, hasMore: false } });
+    }
+    return route.fulfill({ json: { records: [], cursor: after, highWater: 7, hasMore: false } });
+  });
+
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.goto(`/?session=${run.id}`);
+
+  // Clicking an agent in the right Participants roster opens the docked Right Harness Inspector (NOT a blocking dialog!)
+  const roster = rosterView(page);
+  await roster.getByRole("button", { name: /Front-end engineer/ }).click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+  const inspector = page.getByRole("region", { name: "Front-end engineer inspector" });
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toContainText("Working ·");
+  await expect(inspector).toContainText("deliverables/ interactive UI and game loop");
+
+  // Live Todo checklist with @human and @qa-engineer attribution pills
+  const todosRegion = inspector.getByRole("region", { name: "Agent todos" });
+  await expect(todosRegion).toContainText("1/3");
+  await expect(todosRegion).toContainText("Tune 120fps physics loop");
+  await expect(todosRegion).toContainText("@human");
+  await expect(todosRegion).toContainText("@qa-engineer");
+
+  // Borderless grouped trace: latest Edit group is expanded by default, showing Edited row + inline diff expansion
+  const traceRegion = inspector.getByRole("region", { name: "Execution trace" });
+  await expect(traceRegion).toContainText("Edited files, updated main");
+  const editedRow = traceRegion.getByRole("button", { name: /Edited.*deliverables\/game\.js/ });
+  await expect(editedRow).toBeVisible();
+  await expect(editedRow).toContainText("+2");
+  await expect(editedRow).toContainText("-1");
+  await editedRow.click();
+  await expect(traceRegion.locator('[data-line="removed"]')).toContainText("const fps = 60;");
+  await expect(traceRegion.locator('[data-line="added"]').first()).toContainText("const fps = 120;");
+
+  // Earlier Explore group toggles open on click to reveal Analyzed + Searched rows
+  const exploreGroup = traceRegion.getByRole("button", { name: /Explored files, searched workspace/ });
+  await expect(exploreGroup).toHaveAttribute("aria-expanded", "false");
+  await exploreGroup.click();
+  await expect(exploreGroup).toHaveAttribute("aria-expanded", "true");
+  await expect(traceRegion).toContainText("deliverables/index.html");
+  await expect(traceRegion).toContainText("#L1-120");
+  await expect(traceRegion).toContainText('requestAnimationFrame');
+  await expect(traceRegion).toContainText("(4 matches)");
+
+  // Top-level check and board rows appear on thread
+  await expect(traceRegion).toContainText("webapp smoke check");
+  await expect(traceRegion).toContainText("passed");
+  await expect(traceRegion).toContainText("#general → @qa-engineer");
+
+  // 1-click Agent Switcher Strip switches directly to QA engineer without closing the inspector
+  const switcher = inspector.getByRole("group", { name: "Switch council agent" });
+  await switcher.getByRole("button", { name: "QA" }).click();
+  const qaInspector = page.getByRole("region", { name: "QA engineer inspector" });
+  await expect(qaInspector).toBeVisible();
+  await expect(qaInspector).toContainText("Verify frame pacing");
+
+  // View branch in Code jumps straight to the Code tab with QA engineer's branch pre-selected
+  await qaInspector.getByRole("button", { name: "View branch in Code", exact: true }).click();
+  const branchCombobox = page.getByRole("combobox", { name: "Branch" });
+  await expect(branchCombobox).toContainText("QA engineer");
+
+  // Return to Observatory, open Front-end engineer, press Escape to close back to roster
+  await page.getByRole("button", { name: "Observatory", exact: true }).click();
+  await roster.getByRole("button", { name: /Front-end engineer/ }).click();
+  await expect(inspector).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+  await expect(roster.getByRole("button", { name: /Front-end engineer/ })).toBeVisible();
+});
+
+test("Code Changes renders per-file collapsible syntax-highlighted PR diff cards without raw git plumbing", async ({ page, request }) => {
+  const response = await request.post("/api/chorus/v2/experiments", {
+    data: { problemId: "todoist", participantIds: ["frontend-engineer"], model: "qwen3.5:4b-mlx", mode: "council-v1" },
+  });
+  expect(response.status()).toBe(201);
+  const run: HarnessSnapshot = await response.json();
+  const feBranch = run.experiment!.repository.worktrees[0].branch;
+  const multiFilePatch = [
+    "diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx",
+    "index 1111111..2222222 100644",
+    "--- a/frontend/src/App.tsx",
+    "+++ b/frontend/src/App.tsx",
+    "@@ -1,2 +1,3 @@",
+    " export function App() {",
+    "-  return <div>Old</div>;",
+    "+  return <main>New Studio</main>;",
+    "+}",
+    "diff --git a/frontend/src/theme.css b/frontend/src/theme.css",
+    "new file mode 100644",
+    "index 0000000..3333333",
+    "--- /dev/null",
+    "+++ b/frontend/src/theme.css",
+    "@@ -0,0 +1,2 @@",
+    "+:root { --bg: #0b0d10; }",
+    "+body { background: var(--bg); }",
+  ].join("\n");
+
+  const prRecord: HarnessRecord = {
+    id: "pr:multi", sequence: 1, kind: "pr", agentId: "frontend-engineer", turn: 0, createdAt: run.createdAt,
+    data: {
+      id: "deadbeef1234", status: "merged", branch: feBranch, description: "Modernize shell and theme",
+      diff: multiFilePatch,
+    },
+  };
+  await page.route(`**/api/chorus/v2/sessions/${run.id}/records?*`, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const kind = query.get("kind");
+    const after = Number(query.get("after") || "0");
+    if (kind === "pr") {
+      const records = after < 1 ? [prRecord] : [];
+      return route.fulfill({ json: { records, cursor: 1, highWater: 1, hasMore: false } });
+    }
+    return route.fulfill({ json: { records: [], cursor: after, highWater: 1, hasMore: false } });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto(`/?session=${run.id}`);
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  await page.getByRole("button", { name: "Changes", exact: true }).click();
+
+  const patchRegion = page.getByRole("region", { name: "Change preview" });
+  await expect(patchRegion).toContainText("2 files changed");
+  await expect(patchRegion).not.toContainText("diff --git");
+  await expect(patchRegion).not.toContainText("index 1111111..2222222");
+
+  const appCard = patchRegion.getByRole("region", { name: "Diff for frontend/src/App.tsx" });
+  const cssCard = patchRegion.getByRole("region", { name: "Diff for frontend/src/theme.css" });
+  await expect(appCard).toContainText("App.tsx");
+  await expect(appCard).toContainText("+2");
+  await expect(appCard).toContainText("-1");
+  await expect(appCard.locator('[data-line="added"]').first()).toContainText("<main>New Studio</main>");
+  await expect(cssCard).toContainText("NEW");
+  await expect(cssCard).toContainText("+2");
+
+  // Collapsing a single file card hides its diff body cleanly
+  const appToggle = appCard.getByRole("button", { name: /frontend\/src\/App\.tsx/ });
+  await expect(appToggle).toHaveAttribute("aria-expanded", "true");
+  await appToggle.click();
+  await expect(appToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(appCard.locator('[data-line="added"]')).toHaveCount(0);
+  await expect(cssCard.locator('[data-line="added"]').first()).toBeVisible();
 });

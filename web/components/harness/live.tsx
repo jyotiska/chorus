@@ -26,6 +26,7 @@ import {
   SessionUsageView,
   ExperimentRepositoryView,
   OpenCanvasContext,
+  OpenCodeBranchContext,
   isCouncilSession,
   type WorkspaceParts,
   type RunControls,
@@ -63,7 +64,7 @@ export function LiveWorkspace({
   controls: RunControls;
   initialError: string;
 }) {
-  const { snapshot, usage, usageError, retryUsage, act, busy, leave } = controls;
+  const { snapshot, usage, usageError, retryUsage, act, busy, leave, selectedAgentId, selectAgent } = controls;
   const experiment = snapshot.experiment;
   const deepswe = experiment?.deepswe;
   const council = isCouncilSession(snapshot);
@@ -91,6 +92,7 @@ export function LiveWorkspace({
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [previewReady, setPreviewReady] = useState(false);
   const [drawer, setDrawer] = useState<"Participants" | "Usage" | "Problem statement" | null>(null);
+  const [codeTarget, setCodeTarget] = useState<{ branch?: string; path?: string; nonce: number }>({ nonce: 0 });
   const [notice, setNotice] = useState("");
   const canvasOpener = useRef<HTMLButtonElement | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -163,6 +165,14 @@ export function LiveWorkspace({
   const handlePreviewReady = useCallback((ready: boolean) => {
     setPreviewReady(ready);
   }, []);
+
+  function openCodeBranch(branch: string, path?: string) {
+    setRepositoryOpened(true);
+    setCodeTarget((prev) => ({ branch, path, nonce: prev.nonce + 1 }));
+    setTab("Repository");
+    selectAgent(null);
+    setDrawer(null);
+  }
 
   function chooseSide(open: boolean) {
     setSideChoice(open);
@@ -385,9 +395,11 @@ export function LiveWorkspace({
     { id: "Usage", label: "Usage", icon: <Gauge /> },
   ];
 
+  const councilInspecting = council && Boolean(selectedAgentId);
   const panesClass = [
     "work-panes",
     sideVisible ? "beside" : "",
+    sideVisible && councilInspecting ? "council-inspecting" : "",
     inSplit ? "studio-split" : "",
     draggingSplit ? "studio-split-dragging" : "",
   ].filter(Boolean).join(" ");
@@ -397,6 +409,7 @@ export function LiveWorkspace({
     : undefined;
 
   return (
+    <OpenCodeBranchContext.Provider value={openCodeBranch}>
     <Shell
       title={snapshot.problem.title}
       commands={commands}
@@ -482,14 +495,21 @@ export function LiveWorkspace({
         <div className="board-pane" hidden={!showBoard}>
           {inSplit && (
             <div className="studio-council-strip" aria-label="Council roster strip">
-              <div className="studio-strip-avatars" aria-hidden="true">
+              <div className="studio-strip-avatars">
                 {snapshot.agents.map((agent) => {
                   const worker = snapshot.workers.find((item) => item.agentId === agent.id);
                   const working = worker?.state === "running" || worker?.state === "waiting_model" || worker?.state === "waiting_lock";
                   return (
-                    <span key={agent.id} title={`${agent.name}${agent.role ? ` · ${agent.role}` : ""}`}>
+                    <button
+                      key={agent.id}
+                      type="button"
+                      className="studio-strip-avatar-btn"
+                      aria-label={`Inspect ${agent.name}`}
+                      title={`${agent.name}${agent.role ? ` · ${agent.role}` : ""}`}
+                      onClick={() => selectAgent(agent.id)}
+                    >
                       <AgentAvatar agent={agent} agents={snapshot.agents} size={22} working={working} />
-                    </span>
+                    </button>
                   );
                 })}
               </div>
@@ -581,7 +601,13 @@ export function LiveWorkspace({
         )}
         {experiment && repositoryOpened && (
           <div className="repository-pane" hidden={effectiveTab !== "Repository"}>
-            <ExperimentRepositoryView snapshot={snapshot} visible={effectiveTab === "Repository"} />
+            <ExperimentRepositoryView
+              snapshot={snapshot}
+              visible={effectiveTab === "Repository"}
+              requestedBranch={codeTarget.branch}
+              requestedPath={codeTarget.path}
+              requestNonce={codeTarget.nonce}
+            />
           </div>
         )}
         {experiment && runtimeOpened && (
@@ -597,24 +623,35 @@ export function LiveWorkspace({
           />
         )}
         {sideVisible && (
-          <aside className={`side-pane${effectiveSideTab === "Canvas" ? " tabs-only" : ""}`} aria-label="Side pane">
-            <nav className="side-tabs" aria-label="Side pane views">
-              {sideTabs.map((item) => (
-                <button key={item.id} aria-label={item.label} aria-current={effectiveSideTab === item.id ? "page" : undefined} onClick={() => showSideTab(item.id)}>
-                  {item.icon}
-                  {item.label}
-                  {item.count !== undefined && <small className="tab-count" aria-hidden="true">{item.count}</small>}
-                </button>
-              ))}
-            </nav>
-            {effectiveSideTab !== "Canvas" && <div className={`side-content side-${effectiveSideTab.toLowerCase()}`} role="region" aria-label={effectiveSideTab}>
-              {effectiveSideTab === "Participants" ? parts.roster
-                : <SessionUsageView usage={usage} error={usageError} retry={retryUsage} />}
-            </div>}
+          <aside className={`side-pane${effectiveSideTab === "Canvas" ? " tabs-only" : ""}${councilInspecting ? " council-inspector-pane" : ""}`} aria-label="Side pane">
+            {councilInspecting ? (
+              parts.inspector
+            ) : (
+              <>
+                <nav className="side-tabs" aria-label="Side pane views">
+                  {sideTabs.map((item) => (
+                    <button key={item.id} aria-label={item.label} aria-current={effectiveSideTab === item.id ? "page" : undefined} onClick={() => showSideTab(item.id)}>
+                      {item.icon}
+                      {item.label}
+                      {item.count !== undefined && <small className="tab-count" aria-hidden="true">{item.count}</small>}
+                    </button>
+                  ))}
+                </nav>
+                {effectiveSideTab !== "Canvas" && <div className={`side-content side-${effectiveSideTab.toLowerCase()}`} role="region" aria-label={effectiveSideTab}>
+                  {effectiveSideTab === "Participants" ? parts.roster
+                    : <SessionUsageView usage={usage} error={usageError} retry={retryUsage} />}
+                </div>}
+              </>
+            )}
           </aside>
         )}
       </div>
-      {drawer && (
+      {councilInspecting && !sideVisible && (
+        <aside className="council-inspector-slideover" aria-label="Agent inspector">
+          {parts.inspector}
+        </aside>
+      )}
+      {drawer && !(councilInspecting && drawer === "Participants") && (
         <Sheet key={drawer} title={drawer} className={drawer === "Participants" ? "participants-sheet" : undefined}
           close={() => setDrawer((current) => current === drawer ? null : current)}>
           {drawer === "Participants" ? parts.roster : drawer === "Problem statement"
@@ -648,7 +685,8 @@ export function LiveWorkspace({
           </form>
         </dialog>
       )}
-      {parts.inspector}
+      {!council && parts.inspector}
     </Shell>
+    </OpenCodeBranchContext.Provider>
   );
 }

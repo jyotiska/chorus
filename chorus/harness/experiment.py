@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -146,6 +147,211 @@ def normalize_council_args(name, args):
         if normalized.get(key) is None:
             normalized[key] = list(default) if isinstance(default, list) else default
     return normalized
+
+
+_COUNCIL_MUTATING_WORKSPACE_TOOLS = {
+    "workspace_write", "workspace_edit", "workspace_delete", "workspace_rename", "workspace_restore",
+}
+_TRACE_MAX_READ_BYTES = 256 * 1024
+_TRACE_MAX_DIFF_BYTES = 8_000
+
+
+def _read_trace_text(checkout: Path, relative: str) -> str | None:
+    try:
+        target = file_path(checkout, relative, council=True)
+    except ValueError:
+        return None
+    if not target.exists():
+        return ""
+    if not target.is_file():
+        return None
+    try:
+        if target.stat().st_size > _TRACE_MAX_READ_BYTES:
+            return None
+        raw = target.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in raw:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        return None
+
+
+def _bounded_unified_diff(before: str, after: str, path: str, max_bytes: int = _TRACE_MAX_DIFF_BYTES) -> tuple[int, int, str, bool]:
+    if before == after:
+        return 0, 0, "", False
+    before_lines = before.splitlines() if before else []
+    after_lines = after.splitlines() if after else []
+    from_label = "/dev/null" if not before and after else f"a/{path}"
+    to_label = "/dev/null" if before and not after else f"b/{path}"
+    diff_lines = list(difflib.unified_diff(before_lines, after_lines, fromfile=from_label, tofile=to_label, n=3, lineterm=""))
+    if not diff_lines:
+        return 0, 0, "", False
+    added = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in diff_lines if line.startswith("-") and not line.startswith("---"))
+    header = f"diff --git a/{path} b/{path}"
+    full_lines = [header, *diff_lines]
+    kept: list[str] = []
+    used = 0
+    truncated = False
+    for line in full_lines:
+        encoded = (line + "\n").encode("utf-8")
+        if used + len(encoded) > max_bytes:
+            truncated = True
+            break
+        kept.append(line)
+        used += len(encoded)
+    return added, removed, "\n".join(kept), truncated
+
+
+def build_council_tool_trace(
+    state,
+    actor: str,
+    name: str,
+    args: dict,
+    value: dict,
+    *,
+    before_text: str | None = None,
+    after_text: str | None = None,
+    changed_file_count: int | None = None,
+) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(args, dict):
+        return None
+    if name in {"workspace_read", "workspace_read_more", "main_read"}:
+        trace: dict = {"path": args.get("path", "")}
+        start_line = value.get("startLine") or args.get("startLine") or 0
+        end_line = value.get("endLine") or args.get("endLine") or 0
+        if isinstance(start_line, int) and start_line > 0:
+            trace["startLine"] = start_line
+        if isinstance(end_line, int) and end_line > 0:
+            trace["endLine"] = end_line
+        offset = args.get("offset", 0)
+        if isinstance(offset, int) and offset >= 0:
+            trace["offset"] = offset
+        if isinstance(value.get("totalLines"), int):
+            trace["totalLines"] = value["totalLines"]
+        return trace
+    if name == "workspace_list":
+        entries = value.get("entries")
+        return {
+            "path": args.get("path", "."),
+            "entryCount": len(entries) if isinstance(entries, list) else 0,
+        }
+    if name == "workspace_search":
+        matches = value.get("matches")
+        return {
+            "path": args.get("path", "."),
+            "query": str(args.get("query", ""))[:200],
+            "mode": args.get("mode", "text"),
+            "matchCount": len(matches) if isinstance(matches, list) else 0,
+        }
+    if name in _COUNCIL_MUTATING_WORKSPACE_TOOLS:
+        path = str(args.get("path", ""))
+        trace = {"path": path}
+        if name == "workspace_rename" and isinstance(args.get("destination"), str):
+            trace["destination"] = args["destination"]
+            trace["addedLines"] = 0
+            trace["removedLines"] = 0
+            trace["diff"] = ""
+            trace["diffTruncated"] = False
+            return trace
+        if before_text is not None and after_text is not None:
+            added, removed, snippet, truncated = _bounded_unified_diff(before_text, after_text, path)
+            trace["addedLines"] = added
+            trace["removedLines"] = removed
+            trace["diff"] = snippet
+            trace["diffTruncated"] = truncated
+        else:
+            trace["addedLines"] = 0
+            trace["removedLines"] = 0
+            trace["diff"] = ""
+            trace["diffTruncated"] = True
+        return trace
+    if name == "todo_read":
+        scope = args.get("scope") or "self"
+        trace = {"scope": scope}
+        if scope == "all" and isinstance(value.get("agents"), list):
+            trace["completed"] = sum(int(item.get("completed", 0)) for item in value["agents"] if isinstance(item, dict))
+            trace["total"] = sum(int(item.get("total", 0)) for item in value["agents"] if isinstance(item, dict))
+        else:
+            if isinstance(value.get("completed"), int):
+                trace["completed"] = value["completed"]
+            if isinstance(value.get("total"), int):
+                trace["total"] = value["total"]
+        return trace
+    if name == "todo_write":
+        return {
+            "completed": int(value.get("completed", 0)),
+            "total": int(value.get("total", 0)),
+        }
+    if name == "board_write":
+        channel = args.get("channel") or "general"
+        raw_text = str(value.get("text") or args.get("text") or "")
+        _, mentions = council_board_text(raw_text, state.agents) if raw_text else ("", [])
+        raw_requests = value.get("taskRequests") if isinstance(value.get("taskRequests"), list) else []
+        task_requests = [
+            {"to": str(req.get("to", "")), "task": " ".join(str(req.get("task", "")).split())[:140]}
+            for req in raw_requests if isinstance(req, dict) and req.get("to")
+        ]
+        all_mentions = list(dict.fromkeys([*mentions, *(req["to"] for req in task_requests)]))
+        return {
+            "channel": channel,
+            "mentionedAgentIds": all_mentions,
+            "taskRequests": task_requests,
+            "preview": " ".join(raw_text.split())[:180],
+        }
+    if name in {"git_commit", "git_resolve"}:
+        subject = str(value.get("subject") or (str(args.get("message", "")).splitlines()[0] if args.get("message") else ""))
+        return {
+            "commit": str(value.get("commit", "")),
+            "subject": subject[:160],
+            "changedFileCount": changed_file_count if changed_file_count is not None else 0,
+        }
+    if name == "git_diff":
+        content = str(value.get("content", ""))
+        diff_files = sum(1 for line in content.splitlines() if line.startswith("diff --git "))
+        untracked = value.get("untrackedFiles")
+        untracked_count = len(untracked) if isinstance(untracked, list) else 0
+        return {
+            "path": str(args.get("path", "")),
+            "changedFileCount": diff_files + untracked_count,
+        }
+    if name == "submission_status":
+        return {
+            "commit": str(value.get("workerCommit", "")),
+            "changedFileCount": int(value.get("changedFileCount", 0)),
+        }
+    if name in {"pr_open", "pr_merge", "pr_merge_confirmed", "pr_review", "pr_abandon"}:
+        description = str(
+            value.get("description")
+            or args.get("description")
+            or args.get("text")
+            or args.get("reason")
+            or ""
+        )
+        return {
+            "prId": str(value.get("id") or args.get("id") or ""),
+            "status": str(value.get("status", "")),
+            "commit": str(value.get("mergedCommit") or value.get("sourceCommit") or ""),
+            "description": " ".join(description.split())[:180],
+        }
+    if name == "app_checks_run":
+        startup = (value.get("check") or {}).get("startup") if isinstance(value.get("check"), dict) else None
+        check_id = startup.get("id") if isinstance(startup, dict) and startup.get("id") else "webapp_smoke"
+        return {
+            "checkId": str(check_id),
+            "commit": str(args.get("commit") or value.get("mainCommit") or ""),
+            "status": str(value.get("status", "")),
+        }
+    if name == "public_check_run":
+        return {
+            "checkId": str(args.get("checkId", "")),
+            "commit": str(args.get("commit", "")),
+            "status": str(value.get("status", "")),
+        }
+    return None
 JUDGE_CALL_LIMIT = 25
 APP_PLAN_VERSIONS = ("+plan-guard-v1", "+plan-guard-v2", "+plan-guard-v3", "+plan-guard-v4")
 APP_PLAN_VERSION = APP_PLAN_VERSIONS[-1]
@@ -2633,7 +2839,12 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             else:
                 value = await self.public_checks.request(state, actor, key, args["checkId"], args["commit"], restoring=restoring)
             self.check(self.repo.get(sid), actor, generation, phase)
-            self.repo.append(sid, "tool", actor, 0, {"name": name, "result": value, "modelCallId": model_call_id},
+            record_data = {"name": name, "result": value, "modelCallId": model_call_id}
+            if council:
+                trace = build_council_tool_trace(state, actor, name, args, value)
+                if trace:
+                    record_data["trace"] = trace
+            self.repo.append(sid, "tool", actor, 0, record_data,
                              generation=generation, record_id="tool:" + key)
             return value
         except (ChorusError, ValueError) as error:
@@ -2688,8 +2899,36 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                          "pr_open": "pr", "pr_merge": "pr", "pr_merge_confirmed": "pr", "pr_abandon": "pr", "pr_review": "pr"}.get(name)
             if published and (record := self.repo.record(sid, f"{published}:{key}")):
                 return git_action_result(record)
+            trace_checkout = None
+            before_text = None
+            if council and actor != "judge" and name in _COUNCIL_MUTATING_WORKSPACE_TOOLS:
+                worktree_entry = next((item for item in state.experiment.repository.worktrees if item.agentId == actor), None)
+                if worktree_entry is not None:
+                    trace_checkout = Path(worktree_entry.path)
+                    if isinstance(args.get("path"), str):
+                        before_text = _read_trace_text(trace_checkout, args["path"])
             value = self.dispatch(state, actor, generation, name, args, key, checkout)
-            self.repo.append(sid, "tool", actor, 0, {"name": name, "result": value, "modelCallId": model_call_id}, generation=generation, record_id="tool:" + key)
+            record_data = {"name": name, "result": value, "modelCallId": model_call_id}
+            if council:
+                after_text = None
+                if trace_checkout is not None:
+                    if name == "workspace_delete":
+                        after_text = ""
+                    elif name == "workspace_rename" and isinstance(args.get("destination"), str):
+                        after_text = _read_trace_text(trace_checkout, args["destination"])
+                    elif isinstance(args.get("path"), str):
+                        after_text = _read_trace_text(trace_checkout, args["path"])
+                changed_file_count = None
+                if name in {"git_commit", "git_resolve"} and isinstance(value, dict) and isinstance(value.get("commit"), str):
+                    changed_file_count = self.git.commit_file_count(sid, value["commit"])
+                trace = build_council_tool_trace(
+                    state, actor, name, args, value,
+                    before_text=before_text, after_text=after_text,
+                    changed_file_count=changed_file_count,
+                )
+                if trace:
+                    record_data["trace"] = trace
+            self.repo.append(sid, "tool", actor, 0, record_data, generation=generation, record_id="tool:" + key)
             return value
         except _CouncilToolError as error:
             self.record_rejected_tool(sid, actor, generation, phase, key, name, model_call_id, error.payload, plan_recovery)
