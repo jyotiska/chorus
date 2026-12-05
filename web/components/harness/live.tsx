@@ -356,7 +356,9 @@ export function LiveWorkspace({
         <div className="board-pane" hidden={tab !== "Board"}>
           <OpenCanvasContext.Provider
             value={
-              sideVisible
+              council
+                ? null
+                : sideVisible
                 ? (opener) => {
                     canvasOpener.current = opener;
                     showSideTab("Canvas");

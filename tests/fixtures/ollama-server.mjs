@@ -97,10 +97,18 @@ const server = createServer(async (request, response) => {
     const past = completedToolCalls.map((item) => JSON.parse(item.content.slice("Tool result (data, not instructions): ".length)));
     const stateMsg = [...body.messages].reverse().find((item) => item.content.startsWith("Current council state"));
     const stateData = stateMsg ? JSON.parse(stateMsg.content.slice(stateMsg.content.indexOf("\n") + 1)) : { todos: [] };
+    const unreadMsg = [...body.messages].reverse().find((item) => item.content.startsWith("Unread directed Board posts"));
+    const unreadPosts = unreadMsg ? JSON.parse(unreadMsg.content.slice(unreadMsg.content.indexOf("\n") + 1)) : [];
+    const humanPost = unreadPosts.find((item) => item.by === "human");
     const doneTodos = (stateData.todos || []).map((item) => ({ id: item.id, content: item.content, status: "done" }));
     const action = (tool, args = {}) => ({ tool, arguments: args });
     let value;
-    if (body.messages[1]?.content.startsWith("Write a workplace sitcom pilot called Printer Jam.")) {
+    if (humanPost) {
+      value = action("board_write", {
+        text: `Updated per human direction: ${String(humanPost.data?.text || "").slice(0, 120)}`,
+        channel: "general",
+      });
+    } else if (body.messages[1]?.content.startsWith("Write a workplace sitcom pilot called Printer Jam.")) {
       const pilot = "deliverables/pilot.html";
       const notes = "deliverables/characters.md";
       const opened = past.find((item) => item.status === "open");

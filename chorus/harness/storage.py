@@ -200,12 +200,18 @@ class Repository:
             record.data = data
             row.record = record.model_dump(mode="json")
 
-    def page(self, session_id: str, kind: str, after: int = 0, limit: int = 50, agent: str | None = None, through: int | None = None) -> RecordPage:
+    def page(self, session_id: str, kind: str, after: int = 0, limit: int = 50, agent: str | None = None, through: int | None = None, *, channel: str | None = None) -> RecordPage:
         state = self.get(session_id)
         high = state.sequence if through is None else min(through, state.sequence)
         query = select(HarnessRecordRow).where(HarnessRecordRow.session_id == session_id, HarnessRecordRow.kind == kind, HarnessRecordRow.sequence > after, HarnessRecordRow.sequence <= high)
         if agent is not None:
             query = query.where(HarnessRecordRow.agent_id == agent)
+        if channel is not None and kind == "board":
+            extracted = func.json_extract(HarnessRecordRow.record, "$.data.channel")
+            if channel == "general":
+                query = query.where((extracted == "general") | (extracted.is_(None)))
+            else:
+                query = query.where(extracted == channel)
         with Session(self.engine) as db:
             rows = list(db.scalars(query.order_by(HarnessRecordRow.sequence).limit(min(max(limit, 1), 100) + 1)))
         count = min(max(limit, 1), 100)
@@ -281,7 +287,7 @@ class Repository:
             else:
                 state.status = "paused"
                 if any(worker.state == "capped" for worker in state.workers):
-                    state.error = "Council paused after reaching the epoch safety ceiling. Resume to continue."
+                    state.error = "Council paused after reaching the epoch safety ceiling. Send a Board message or resume to start a fresh epoch."
                 elif any(worker.state == "failed" for worker in state.workers):
                     reasons = [worker.reason for worker in state.workers if worker.state == "failed" and worker.reason]
                     state.error = reasons[0] if reasons else "Council paused after a worker failed. Resume to retry."

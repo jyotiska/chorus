@@ -1143,3 +1143,94 @@ test("DeepSWE launches the previewed campaign and reopens paired scores", async 
   await expect(page.getByRole("link", { name: "Inspect trial" })).toHaveCount(6);
   await expect(page.getByRole("link", { name: "Export JSON" })).toBeVisible();
 });
+
+test("council-v1 sticky Board composer, @ autocomplete, channel pills, and idle wakeup", async ({ page, request }) => {
+  // Generate a 3-agent museum deliverables team (Rina, Remy, Nora) and launch council-v1
+  const teamResp = await request.post("/api/chorus/v2/experiments/teams", {
+    data: {
+      problemId: "other",
+      customStatement: "Create an interactive museum exhibit guide.",
+      model: "qwen3.5:4b-mlx",
+    },
+  });
+  expect(teamResp.status()).toBe(201);
+  const team = await teamResp.json();
+  const createdResp = await request.post("/api/chorus/v2/experiments", {
+    data: {
+      problemId: "other",
+      customStatement: "Create an interactive museum exhibit guide.",
+      participantIds: team.agents.map((a: { id: string }) => a.id),
+      teamGenerationId: team.id,
+      model: "qwen3.5:4b-mlx",
+      mode: "council-v1",
+    },
+  });
+  expect(createdResp.status()).toBe(201);
+  const created: HarnessSnapshot = await createdResp.json();
+
+  // Start the council and wait for it to finish initial build and reach idle
+  const startResp = await request.post(`/api/chorus/v2/sessions/${created.id}/commands`, {
+    data: { commandId: crypto.randomUUID(), action: "start", expectedRevision: created.revision },
+  });
+  expect(startResp.status()).toBe(200);
+  await expect.poll(async () => {
+    const snap = await (await request.get(`/api/chorus/v2/sessions/${created.id}`)).json();
+    return snap.status;
+  }, { timeout: 20000 }).toBe("idle");
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(`/?session=${created.id}`);
+
+  const board = page.getByRole("region", { name: "Message board" });
+  const channels = board.getByRole("group", { name: "Board channels" });
+  await expect(channels.getByRole("button", { name: /^All/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(channels.getByRole("button", { name: /^#general/ })).toBeVisible();
+  await expect(channels.getByRole("button", { name: /^#build/ })).toBeVisible();
+
+  // @merge-service PR events should appear in #build (PR opened + Merged)
+  await channels.getByRole("button", { name: /^#build/ }).click();
+  await expect(board.locator('article[data-author="merge-service"]')).toHaveCount(2);
+  await expect(board.getByText("@merge-service").first()).toBeVisible();
+  await expect(board.getByText("Merged", { exact: true })).toBeVisible();
+  await expect(board.getByText("PR opened", { exact: true })).toBeVisible();
+
+  // Switch back to All
+  await channels.getByRole("button", { name: /^All/ }).click();
+
+  // Sticky bottom human composer shows idle status hint
+  const composer = board.getByRole("form", { name: "Steer the council" });
+  await expect(composer.getByRole("status")).toContainText("Council is idle — message to wake agents");
+
+  // Type "@" to open interactive @ mention autocomplete popover with @all + council agents
+  const textbox = composer.getByRole("textbox", { name: "Message the council" });
+  await textbox.click();
+  await textbox.type("@");
+  const popover = composer.getByRole("listbox", { name: "Mention suggestions" });
+  await expect(popover).toBeVisible();
+  await expect(popover.getByRole("option", { name: /@all.*Wake entire council/ })).toBeVisible();
+  await expect(popover.getByRole("option", { name: /Rina.*Museum educator/ })).toBeVisible();
+
+  // Filter to Rina and accept via Enter
+  await textbox.type("rin");
+  await expect(popover.getByRole("option")).toHaveCount(1);
+  await textbox.press("Enter");
+  await expect(popover).toBeHidden();
+  await expect(textbox).toHaveValue("@Rina ");
+
+  // Submit with Cmd+Enter / Ctrl+Enter to wake Rina from idle
+  await textbox.type("please tighten the exhibit intro.");
+  await textbox.press("Control+Enter");
+
+  // Human ("You") post appears immediately and Rina wakes, responds on #general, and settles back to idle
+  await expect(board.locator('article[data-author="human"]')).toHaveCount(1);
+  await expect(board.locator('article[data-author="human"]')).toContainText("You");
+  await expect(board.locator('article[data-author="human"]')).toContainText("@Rina please tighten the exhibit intro.");
+  await expect(board.getByText(/Updated per human direction: @Rina please tighten the exhibit intro\./)).toBeVisible({ timeout: 20000 });
+  await expect(composer.getByRole("status")).toContainText("Council is idle — message to wake agents", { timeout: 20000 });
+
+  // Filtering to #general shows the human post + Rina's response (excluding @merge-service #build cards)
+  await channels.getByRole("button", { name: /^#general/ }).click();
+  await expect(board.locator('article[data-author="merge-service"]')).toHaveCount(0);
+  await expect(board.locator('article[data-author="human"]')).toHaveCount(1);
+  await expect(board.getByText(/Updated per human direction:/)).toBeVisible();
+});

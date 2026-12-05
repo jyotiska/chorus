@@ -573,3 +573,398 @@ async def test_legacy_experiment_mode_backward_compatibility(store, starter, mod
         assert "# SPEC.md" in legacy.canvas
     finally:
         await svc.close()
+
+
+def test_council_human_mention_resolution():
+    from chorus.harness.models import Persona
+    from chorus.harness.tools import council_human_board_text
+
+    agents = [
+        Persona(
+            id="generated-1", name="Parker Vance", role="Designer", domain="Design",
+            introduction="Design lead.", personality="Direct.", traits=["Visual"],
+            strengths="Layout.", weaknesses="Perfectionist.", avatarBrief="Designer",
+        ),
+        Persona(
+            id="generated-2", name="Mika Sato", role="Engineer", domain="Engineering",
+            introduction="UI engineer.", personality="Pragmatic.", traits=["Fast"],
+            strengths="JS.", weaknesses="Brief.", avatarBrief="Engineer",
+        ),
+        Persona(
+            id="frontend-engineer", name="Front-end engineer", role="Front-end engineer", domain="Engineering",
+            introduction="Web UI.", personality="Helpful.", traits=["Clear"],
+            strengths="React.", weaknesses="None.", avatarBrief="Frontend",
+        ),
+    ]
+
+    # First name (case-insensitive)
+    text, mentioned, mention_all = council_human_board_text("@parker, please tighten the hero spacing.", agents)
+    assert text == "@parker, please tighten the hero spacing."
+    assert mentioned == ["generated-1"] and mention_all is False
+
+    # Full name & multi-agent
+    _, mentioned, mention_all = council_human_board_text("Hey @Parker Vance and @mika: check @media queries!", agents)
+    assert mentioned == ["generated-1", "generated-2"] and mention_all is False
+
+    # Agent ID
+    _, mentioned, mention_all = council_human_board_text("(@frontend-engineer) verify responsive breakpoints", agents)
+    assert mentioned == ["frontend-engineer"] and mention_all is False
+
+    # Explicit @all
+    _, mentioned, mention_all = council_human_board_text("@ALL ship a quick polish pass", agents)
+    assert mentioned == ["generated-1", "generated-2", "frontend-engineer"] and mention_all is True
+
+    # Untagged fallback -> treated as @all (even with email or CSS @media present)
+    _, mentioned, mention_all = council_human_board_text("Use warmer colors; contact team@example.com for @keyframes.", agents)
+    assert mentioned == ["generated-1", "generated-2", "frontend-engineer"] and mention_all is True
+
+
+async def test_council_single_agent_wakeup_by_first_name_and_id_leaves_peers_idle(tmp_path, starter):
+    team_payload = council_team_payload("deliverables", "deliverables/index.html")
+    calls_by_actor: dict[str, int] = {}
+    human_texts_seen: dict[str, list[str]] = {}
+
+    async def provider(model, messages, **options):
+        system = messages[0]["content"]
+        if system.startswith("Assemble a new Chorus experiment team"):
+            return result(content=json.dumps(team_payload))
+        actor = re.search(r"Your identifier is ([a-z0-9-]+)\.", system)[1]
+        calls_by_actor[actor] = calls_by_actor.get(actor, 0) + 1
+        state_msg = next(m["content"] for m in reversed(messages) if m["content"].startswith("Current council state"))
+        todos = json.loads(state_msg.split("\n", 1)[1])["todos"]
+        for m in messages:
+            if m["content"].startswith("Unread directed Board posts"):
+                posts = json.loads(m["content"].split("\n", 1)[1])
+                for post in posts:
+                    if post["by"] == "human":
+                        human_texts_seen.setdefault(actor, []).append(post["data"]["text"])
+        if any(t["status"] != "done" for t in todos):
+            done = [{"id": t["id"], "content": t["content"], "status": "done"} for t in todos]
+            return result(tool("todo_write", todos=done), tool("agent_idle", summary="Initial todos complete."))
+        return result(tool("agent_idle", summary=f"Handled update ({calls_by_actor[actor]})."))
+
+    db = str(tmp_path / "single-wake.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        created = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Build a solar-orbit HTML dossier.",
+            "model": "qwen3.5:4b-mlx",
+            "autoGenerateTeam": True,
+        }).json()
+        sid = created["id"]
+        maya = next(a for a in created["agents"] if a["name"] == "Maya Lin")
+        devon = next(a for a in created["agents"] if a["name"] == "Devon Brooks")
+        priya = next(a for a in created["agents"] if a["name"] == "Priya Nair")
+
+        client.post(f"/api/v2/sessions/{sid}/commands", json={
+            "commandId": str(uuid4()), "action": "start", "expectedRevision": created["revision"],
+        })
+        await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
+        baseline = dict(calls_by_actor)
+
+        # Wake only Maya by case-insensitive first name
+        resp = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "@maya tighten the intro copy."})
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert body["record"]["agentId"] == "human"
+        assert body["record"]["data"]["channel"] == "general"
+        assert body["record"]["data"]["mentionAll"] is False
+        assert body["record"]["data"]["mentionedAgentIds"] == [maya["id"]]
+        assert body["wokenAgentIds"] == [maya["id"]]
+        assert body["snapshot"]["status"] == "running"
+
+        settled = await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
+        assert settled.status == "idle"
+        assert calls_by_actor[maya["id"]] == baseline[maya["id"]] + 1
+        assert calls_by_actor[devon["id"]] == baseline[devon["id"]]
+        assert calls_by_actor[priya["id"]] == baseline[priya["id"]]
+        assert human_texts_seen[maya["id"]] == ["@maya tighten the intro copy."]
+        assert devon["id"] not in human_texts_seen
+        assert priya["id"] not in human_texts_seen
+
+        # Wake only Devon by exact agent ID
+        resp2 = client.post(f"/api/v2/sessions/{sid}/board", json={"text": f"@{devon['id']} adjust accent contrast"})
+        assert resp2.status_code == 201, resp2.text
+        body2 = resp2.json()
+        assert body2["wokenAgentIds"] == [devon["id"]]
+        await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
+        assert calls_by_actor[devon["id"]] == baseline[devon["id"]] + 1
+        assert calls_by_actor[maya["id"]] == baseline[maya["id"]] + 1
+        assert calls_by_actor[priya["id"]] == baseline[priya["id"]]
+
+
+async def test_council_multi_agent_all_untagged_ready_and_invalid_state_board_posts(tmp_path, starter):
+    team_payload = council_team_payload("deliverables", "deliverables/index.html")
+    calls_by_actor: dict[str, int] = {}
+
+    async def provider(model, messages, **options):
+        system = messages[0]["content"]
+        if system.startswith("Assemble a new Chorus experiment team"):
+            return result(content=json.dumps(team_payload))
+        actor = re.search(r"Your identifier is ([a-z0-9-]+)\.", system)[1]
+        calls_by_actor[actor] = calls_by_actor.get(actor, 0) + 1
+        state_msg = next(m["content"] for m in reversed(messages) if m["content"].startswith("Current council state"))
+        todos = json.loads(state_msg.split("\n", 1)[1])["todos"]
+        if any(t["status"] != "done" for t in todos):
+            done = [{"id": t["id"], "content": t["content"], "status": "done"} for t in todos]
+            return result(tool("todo_write", todos=done), tool("agent_idle", summary="Done."))
+        return result(tool("agent_idle", summary="Done."))
+
+    db = str(tmp_path / "multi-wake.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        # 1. Legacy experiment mode rejects human Board posts
+        legacy = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["frontend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "experiment",
+        }).json()
+        bad_legacy = client.post(f"/api/v2/sessions/{legacy['id']}/board", json={"text": "Hello"})
+        assert bad_legacy.status_code == 409 and bad_legacy.json()["code"] == "INVALID_STATE"
+
+        # 2. Council session starts from ready via untagged human Board post
+        created = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Build a solar-orbit HTML dossier.",
+            "model": "qwen3.5:4b-mlx",
+            "autoGenerateTeam": True,
+        }).json()
+        sid = created["id"]
+        maya = next(a for a in created["agents"] if a["name"] == "Maya Lin")
+        devon = next(a for a in created["agents"] if a["name"] == "Devon Brooks")
+        priya = next(a for a in created["agents"] if a["name"] == "Priya Nair")
+
+        start_post = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "Focus on crisp dark visuals."})
+        assert start_post.status_code == 201, start_post.text
+        assert start_post.json()["record"]["data"]["mentionAll"] is True
+        assert set(start_post.json()["wokenAgentIds"]) == {maya["id"], devon["id"], priya["id"]}
+        await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
+        after_start = dict(calls_by_actor)
+
+        # 3. Multi-agent wakeup (@Maya @Priya leaves Devon idle)
+        multi = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "@Maya @Priya sync the hero calculator."})
+        assert multi.status_code == 201
+        assert multi.json()["record"]["data"]["mentionAll"] is False
+        assert multi.json()["wokenAgentIds"] == [maya["id"], priya["id"]]
+        await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
+        assert calls_by_actor[maya["id"]] == after_start[maya["id"]] + 1
+        assert calls_by_actor[priya["id"]] == after_start[priya["id"]] + 1
+        assert calls_by_actor[devon["id"]] == after_start[devon["id"]]
+        after_multi = dict(calls_by_actor)
+
+        # 4. Explicit @all wakes entire council
+        all_resp = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "@all final QA pass please."})
+        assert all_resp.status_code == 201
+        assert all_resp.json()["record"]["data"]["mentionAll"] is True
+        assert set(all_resp.json()["wokenAgentIds"]) == {maya["id"], devon["id"], priya["id"]}
+        await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
+        assert all(calls_by_actor[a["id"]] == after_multi[a["id"]] + 1 for a in created["agents"])
+
+        # 5. Killed council rejects human Board posts
+        snap = client.get(f"/api/v2/sessions/{sid}").json()
+        client.post(f"/api/v2/sessions/{sid}/commands", json={
+            "commandId": str(uuid4()), "action": "kill", "expectedRevision": snap["revision"],
+        })
+        await wait_until(client.app.state.harness, sid, lambda s: s.status == "killed", timeout=6)
+        after_kill = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "Still there?"})
+        assert after_kill.status_code == 409 and after_kill.json()["code"] == "INVALID_STATE"
+
+
+async def test_council_mid_run_human_post_resets_epoch_and_wakes_idle_peer(store, starter):
+    from chorus.harness.models import HumanBoardPost
+
+    alpha, beta = "frontend-engineer", "designer"
+    beta_in_call = asyncio.Event()
+    release_beta = asyncio.Event()
+    calls_by_actor = {alpha: 0, beta: 0}
+    saw_human = {alpha: False, beta: False}
+
+    async def provider(model, messages, **options):
+        actor = re.search(r"Your identifier is ([a-z-]+)\.", messages[0]["content"])[1]
+        calls_by_actor[actor] += 1
+        for m in messages:
+            if m["content"].startswith("Unread directed Board posts"):
+                if any(p["by"] == "human" for p in json.loads(m["content"].split("\n", 1)[1])):
+                    saw_human[actor] = True
+        if actor == alpha:
+            return result(tool("agent_idle", summary=f"Alpha pass {calls_by_actor[alpha]}."))
+        # Beta holds turn 1 open while alpha is idle, then makes 2 more calls after human reset (total 3 > maxCallsPerAgent=2!)
+        if calls_by_actor[beta] == 1:
+            await wait_until(svc, sid, lambda s: svc.get_worker(s, alpha).state == "idle")
+            beta_in_call.set()
+            await release_beta.wait()
+            return result(tool("todo_read", scope="self"))
+        if calls_by_actor[beta] == 2:
+            return result(tool("todo_read", scope="self"))
+        return result(tool("agent_idle", summary="Beta completed after epoch reset."))
+
+    svc = HarnessService(store, provider)
+    try:
+        run = svc.experiments.create(ExperimentConfig(
+            problemId="other",
+            customStatement="Mid-run human steering test.",
+            participantIds=[alpha, beta],
+            workspaceMode="deliverables",
+            maxCallsPerAgent=2,
+            maxTotalCalls=4,
+        ))
+        sid = run.id
+        command(svc, sid, "start")
+        await asyncio.wait_for(beta_in_call.wait(), timeout=6)
+
+        # Alpha is idle, beta is actively running on call 1/2
+        mid = svc.repo.get(sid)
+        assert mid.status == "running"
+        assert svc.get_worker(mid, alpha).state == "idle"
+
+        # Send mid-run human message -> wakes alpha AND resets epoch counters so beta can make 2 more calls (3 total)!
+        posted = await svc.experiments.post_human_board(sid, HumanBoardPost(text="Add a status badge across the header."))
+        assert posted.record.data["mentionAll"] is True
+        assert posted.wokenAgentIds == [alpha]
+        assert posted.snapshot.status == "running"
+        assert svc.get_worker(posted.snapshot, alpha).state == "queued"
+
+        release_beta.set()
+        settled = await wait_until(svc, sid, lambda s: s.status == "idle", timeout=8)
+        assert settled.status == "idle"
+        assert calls_by_actor[alpha] == 2
+        assert calls_by_actor[beta] == 3  # Would have hit maxCallsPerAgent=2 without the epoch reset!
+        assert saw_human[alpha] is True
+        assert saw_human[beta] is True
+    finally:
+        await svc.close()
+
+
+async def test_council_configurable_epoch_guardrails_pause_and_wake_fresh_epoch(tmp_path, starter):
+    calls = 0
+
+    async def provider(model, messages, **options):
+        nonlocal calls
+        calls += 1
+        saw_human = any(
+            m["content"].startswith("Unread directed Board posts")
+            and any(p["by"] == "human" for p in json.loads(m["content"].split("\n", 1)[1]))
+            for m in messages
+        )
+        if saw_human:
+            return result(tool("agent_idle", summary="Wrapped up in fresh epoch."))
+        return result(tool("todo_read", scope="self"))
+
+    db = str(tmp_path / "guardrails.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        # Reject guardrails in legacy experiment mode
+        bad = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["general-agent"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "experiment",
+            "maxCallsPerAgent": 2,
+        })
+        assert bad.status_code == 400 and bad.json()["code"] == "INVALID_REQUEST"
+
+        created = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Guardrail test.",
+            "participantIds": ["general-agent"],
+            "model": "qwen3.5:4b-mlx",
+            "workspaceMode": "deliverables",
+            "maxCallsPerAgent": 2,
+            "maxTotalCalls": 5,
+        }).json()
+        sid = created["id"]
+        assert created["experiment"]["councilMaxCallsPerAgent"] == 2
+        assert created["experiment"]["councilMaxTotalCalls"] == 5
+
+        client.post(f"/api/v2/sessions/{sid}/commands", json={
+            "commandId": str(uuid4()), "action": "start", "expectedRevision": created["revision"],
+        })
+        paused = await wait_until(client.app.state.harness, sid, lambda s: s.status == "paused", timeout=6)
+        assert "safety ceiling" in paused.error.lower()
+        assert "board message" in paused.error.lower()
+        assert calls == 2
+
+        # Sending a human Board post starts a fresh epoch and wakes the capped worker
+        wake_resp = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "Looks good, wrap up now."})
+        assert wake_resp.status_code == 201, wake_resp.text
+        assert wake_resp.json()["wokenAgentIds"] == ["general-agent"]
+        settled = await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=6)
+        assert settled.status == "idle"
+        assert calls == 3
+
+
+async def test_council_board_channels_and_merge_service_pr_feed(tmp_path, starter):
+    async def noop_provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Done."))
+
+    db = str(tmp_path / "channels.sqlite3")
+    with TestClient(create_app(db, noop_provider, pacing=0)) as client:
+        created = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Channel and merge-service test.",
+            "participantIds": ["frontend-engineer", "designer"],
+            "model": "qwen3.5:4b-mlx",
+            "workspaceMode": "deliverables",
+        }).json()
+        sid = created["id"]
+        svc = client.app.state.harness
+        svc.repo.change(sid, lambda s: setattr(s, "status", "running"))
+        gen = svc.repo.get(sid).generation
+        runtime = svc.experiments
+
+        def call(actor, name, **args):
+            return runtime.handle(sid, actor, gen, "build", tool(name, **args), str(uuid4()))
+
+        # Put designer idle to prove @merge-service never wakes idle peers
+        assert call("designer", "agent_idle", summary="Waiting")["accepted"] is True
+
+        # General & build board_write
+        general_post = call("frontend-engineer", "board_write", text="Sharing layout tokens on general.")
+        build_post = call("frontend-engineer", "board_write", text="Build pipeline note.", channel="build")
+        assert "error" not in general_post and "error" not in build_post
+
+        # PR open -> review -> merge -> second PR open -> abandon
+        assert "error" not in call("frontend-engineer", "workspace_write", path="deliverables/index.html", content="<h1>Hi</h1>\n")
+        assert "error" not in call("frontend-engineer", "git_commit", message="Add index.html")
+        pr1 = call("frontend-engineer", "pr_open", description="Add index.html page", tasks=[])
+        assert pr1["status"] == "open"
+        # Designer must still be idle after pr_open @merge-service post!
+        assert svc.get_worker(svc.repo.get(sid), "designer").state == "idle"
+
+        rev = call("frontend-engineer", "pr_review", id=pr1["id"], text="Looks clean and self-contained.")
+        assert rev["status"] == "review"
+        merged = call("frontend-engineer", "pr_merge", id=pr1["id"])
+        assert merged["status"] == "merged"
+
+        assert "error" not in call("frontend-engineer", "workspace_write", path="deliverables/draft.html", content="<p>tmp</p>\n")
+        assert "error" not in call("frontend-engineer", "git_commit", message="Draft file")
+        pr2 = call("frontend-engineer", "pr_open", description="Draft experiment", tasks=[])
+        abandoned = call("frontend-engineer", "pr_abandon", id=pr2["id"], reason="Superseded by cleaner approach")
+        assert abandoned["status"] == "abandoned"
+
+        # Designer is STILL idle (no wakeups from @merge-service!)
+        assert svc.get_worker(svc.repo.get(sid), "designer").state == "idle"
+
+        # Check tool-level board_read channel filtering
+        all_board = call("frontend-engineer", "board_read", after=0, limit=50)
+        general_board = call("frontend-engineer", "board_read", after=0, limit=50, channel="general")
+        build_board = call("frontend-engineer", "board_read", after=0, limit=50, channel="build")
+        assert len(general_board["records"]) == 1
+        assert general_board["records"][0]["data"]["channel"] == "general"
+        # 1 agent build post + 5 @merge-service events (open, review, merge, open, abandon)
+        assert len(build_board["records"]) == 6
+        assert len(all_board["records"]) == 7
+
+        merge_posts = [r for r in build_board["records"] if r["agentId"] == "merge-service"]
+        assert [r["data"]["prEvent"]["action"] for r in merge_posts] == ["opened", "reviewed", "merged", "opened", "abandoned"]
+        assert all(r["data"]["channel"] == "build" and r["data"]["mentionedAgentIds"] == [] for r in merge_posts)
+        assert merge_posts[2]["data"]["prEvent"]["commit"] == merged["mergedCommit"]
+        assert merge_posts[0]["data"]["prEvent"]["prId"] == pr1["id"]
+        assert merge_posts[0]["data"]["prEvent"]["authorId"] == "frontend-engineer"
+
+        # Check HTTP API channel query filtering
+        http_general = client.get(f"/api/v2/sessions/{sid}/records?kind=board&channel=general").json()
+        http_build = client.get(f"/api/v2/sessions/{sid}/records?kind=board&channel=build").json()
+        http_all = client.get(f"/api/v2/sessions/{sid}/records?kind=board").json()
+        assert len(http_general["records"]) == 1
+        assert len(http_build["records"]) == 6
+        assert len(http_all["records"]) == 7

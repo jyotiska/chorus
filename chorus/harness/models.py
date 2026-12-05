@@ -13,6 +13,7 @@ CUSTOM_STATEMENT_MAX_BYTES = 12_000
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 WorkspaceMode = Literal["deliverables", "webapp"]
 ExperimentMode = Literal["council-v1", "experiment"]
+BoardChannel = Literal["general", "build"]
 
 
 class Model(BaseModel):
@@ -261,6 +262,8 @@ class TeamGeneration(Model):
     agents: list[GeneratedPersona] = Field(min_length=3, max_length=5)
     workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
     entryPath: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    councilMaxCallsPerAgent: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    councilMaxTotalCalls: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 class ExperimentConfig(ExperimentBrief):
@@ -273,11 +276,15 @@ class ExperimentConfig(ExperimentBrief):
     mode: ExperimentMode = "council-v1"
     workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
     autoGenerateTeam: bool = Field(default=False, exclude_if=lambda value: not value)
+    maxCallsPerAgent: int | None = Field(default=None, ge=1, le=500, exclude_if=lambda value: value is None)
+    maxTotalCalls: int | None = Field(default=None, ge=1, le=2000, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def distinct_participants(self):
         if len(set(self.participantIds)) != len(self.participantIds):
             raise ValueError("Participants must be distinct.")
+        if (self.maxCallsPerAgent is not None or self.maxTotalCalls is not None) and self.mode != "council-v1":
+            raise ValueError("Epoch call guardrails are only supported in council-v1 mode.")
         if self.autoGenerateTeam:
             if self.mode != "council-v1":
                 raise ValueError("Auto-generating a team is only supported in council-v1 mode.")
@@ -605,6 +612,8 @@ class ExperimentState(Model):
     buildApplicationChecks: list[BuildApplicationCheck] = Field(default_factory=list, exclude_if=lambda value: not value)
     workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
     entryPath: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    councilMaxCallsPerAgent: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    councilMaxTotalCalls: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 class HarnessSnapshot(Model):
@@ -657,6 +666,17 @@ class HarnessCommand(Model):
     commandId: str = Field(min_length=1, max_length=100)
     action: Literal["start", "pause", "resume", "stop", "kill", "retry_judge", "retry_verification"]
     expectedRevision: int = Field(ge=0)
+
+
+class HumanBoardPost(Model):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    channel: BoardChannel = "general"
+
+
+class BoardPostResponse(Model):
+    record: Record
+    snapshot: HarnessSnapshot
+    wokenAgentIds: list[str] = Field(default_factory=list)
 
 
 class Usage(Model):
@@ -793,3 +813,5 @@ class HarnessContracts(Model):
     workspaceRuntime: WorkspaceRuntime
     workspaceAction: WorkspaceAction
     terminalTicket: TerminalTicket
+    boardPost: HumanBoardPost
+    boardPostResponse: BoardPostResponse

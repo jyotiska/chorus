@@ -25,6 +25,9 @@ export type ExperimentTasks = H["experimentTasks"];
 export type TodoItem = NonNullable<HarnessSnapshot["workers"][number]["todos"]>[number];
 export type WorkspaceRuntime = H["workspaceRuntime"];
 export type WorkspaceAction = H["workspaceAction"];
+export type HumanBoardPost = H["boardPost"];
+export type BoardChannel = HumanBoardPost["channel"];
+export type BoardPostResponse = H["boardPostResponse"];
 export type Persona = HarnessSnapshot["agents"][number];
 export type Usage = HarnessUsage["total"];
 const ajv = new Ajv({ strict: false, allErrors: true });
@@ -96,6 +99,8 @@ export class HarnessClient {
     mode?: ExperimentConfig["mode"];
     workspaceMode?: ExperimentConfig["workspaceMode"];
     autoGenerateTeam?: boolean;
+    maxCallsPerAgent?: number;
+    maxTotalCalls?: number;
   }): Promise<HarnessSnapshot> {
     return parse(await this.request("/experiments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) }), "HarnessSnapshot");
   }
@@ -117,9 +122,17 @@ export class HarnessClient {
     }
     throw new Error("Session is changing; retry the command.");
   }
-  async records(id: string, kind: string, after = 0, agent?: string): Promise<H["page"]> {
+  async postBoard(id: string, body: { text: string; channel?: BoardChannel }): Promise<BoardPostResponse> {
+    return parse(await this.request(`/sessions/${encodeURIComponent(id)}/board`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), "BoardPostResponse");
+  }
+  async records(id: string, kind: string, after = 0, agent?: string, channel?: BoardChannel): Promise<H["page"]> {
     const params = new URLSearchParams({ kind, after: String(after), limit: "100" });
     if (agent) params.set("agent", agent);
+    if (channel) params.set("channel", channel);
     return parse(await this.request(`/sessions/${encodeURIComponent(id)}/records?${params}`), "RecordPage");
   }
   async usage(id: string): Promise<HarnessUsage> {

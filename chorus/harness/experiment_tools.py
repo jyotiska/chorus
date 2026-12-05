@@ -70,15 +70,30 @@ COUNCIL_TASK_REQUEST = {
     "additionalProperties": False,
 }
 COUNCIL_TOOLS = {
-    "board_read": DEFINITIONS["board_read"],
+    "board_read": (
+        "Read one flat chronological board page, at most 50 records. Advance after using the returned cursor. "
+        "Optionally filter by channel ('general' or 'build'); omit channel to read all channels.",
+        {
+            "type": "object",
+            "properties": {
+                "after": CURSOR,
+                "limit": LIMIT,
+                "channel": {"type": "string", "enum": ["general", "build"]},
+            },
+            "required": ["after", "limit"],
+            "additionalProperties": False,
+        },
+    ),
     "board_write": (
         "Post an update, contract, outline, or design tokens to the shared Board (up to 2,000 characters). "
+        "Defaults to channel 'general'; use 'build' for build/integration notes. "
         "Informational @agent-id mentions do not wake idle peers. To assign actionable work to a peer (and wake them if idle), "
         "pass taskRequests with {to, task}.",
         {
             "type": "object",
             "properties": {
                 "text": S,
+                "channel": {"type": "string", "enum": ["general", "build"]},
                 "taskRequests": {"type": "array", "items": COUNCIL_TASK_REQUEST, "maxItems": 8},
             },
             "required": ["text"],
@@ -104,7 +119,7 @@ COUNCIL_TOOLS = {
     "agent_status": BUILD_TOOLS["agent_status"],
     "agent_idle": (
         "Transition to idle once your worktree is clean and merged into main and every item in your todo list is marked done. "
-        "Summarize what you delivered. You will automatically wake if a peer assigns you a new taskRequest.",
+        "Summarize what you delivered. You will automatically wake if a peer assigns you a new taskRequest or the human sends you a Board message.",
         parameters(summary=S),
     ),
 }
@@ -180,6 +195,10 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
             "pr_open": BUILD_TOOLS["pr_open"],
             "pr_merge": BUILD_TOOLS["pr_merge"],
             "pr_review": BUILD_TOOLS["pr_review"],
+            "pr_abandon": (
+                "Close your unresolved local pull request for the current committed branch tip.",
+                parameters(id=S, reason=S),
+            ),
             "pr_list": BUILD_TOOLS["pr_list"],
             "pr_detail": BUILD_TOOLS["pr_detail"],
             "submission_status": ("Inspect your private edits, branch and integrated main revision before handoff or going idle.", parameters()),
