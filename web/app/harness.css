@@ -1711,7 +1711,7 @@
   gap: var(--space-8);
   min-width: 0;
 }
-.runtime-toolbar button, .runtime-navigation button, .runtime-navigation a, .runtime-terminal-state button {
+.runtime-toolbar button, .runtime-toolbar a.runtime-link-btn, .runtime-navigation button, .runtime-navigation a, .runtime-terminal-state button {
   min-height: 32px;
   display: inline-flex;
   align-items: center;
@@ -1720,11 +1720,47 @@
   border: 1px solid var(--stroke);
   border-radius: var(--radius-sm-px);
   font-size: var(--text-ui);
+  text-decoration: none;
+  color: inherit;
 }
-.runtime-toolbar button:not(:disabled), .runtime-navigation button:not(:disabled) { cursor: pointer; }
+.runtime-toolbar button:not(:disabled), .runtime-toolbar a.runtime-link-btn, .runtime-navigation button:not(:disabled) { cursor: pointer; }
 .runtime-toolbar button:disabled, .runtime-navigation button:disabled { opacity: .45; }
 .runtime-toolbar svg, .runtime-navigation svg { width: 15px; height: 15px; }
 .runtime-toolbar code, .runtime-toolbar [role="status"], .runtime-note, .runtime-terminal-state { font-size: var(--text-ui); }
+.runtime-segmented {
+  display: inline-flex;
+  align-items: center;
+}
+.runtime-segmented button {
+  border-radius: 0;
+}
+.runtime-segmented button:first-child {
+  border-top-left-radius: var(--radius-sm-px);
+  border-bottom-left-radius: var(--radius-sm-px);
+}
+.runtime-segmented button:last-child {
+  border-left: 0;
+  border-top-right-radius: var(--radius-sm-px);
+  border-bottom-right-radius: var(--radius-sm-px);
+}
+.runtime-segmented button[aria-pressed="true"],
+.runtime-toolbar button.runtime-toggle-active {
+  background: var(--surface-200);
+  border-color: var(--ink-500, var(--stroke));
+  font-weight: 600;
+}
+.runtime-updated-pill,
+.runtime-toolbar button.runtime-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: 2px var(--space-10, 10px);
+  border-radius: 999px;
+  font-size: var(--text-ui);
+  font-weight: 500;
+  border: 1px solid var(--stroke);
+  background: var(--surface-200);
+}
 .runtime-navigation input, .runtime-port input, .runtime-select select {
   min-height: 32px;
   min-width: 0;
@@ -1736,15 +1772,73 @@
 }
 .runtime-navigation input { flex: 1 1 160px; }
 .runtime-port input { width: 105px; }
-.runtime-frame, .runtime-terminal-screen, .runtime-placeholder {
+.runtime-stage {
+  display: flex;
   flex: 1 1 auto;
-  min-height: min(52vh, 420px);
+  min-height: 0;
+  width: 100%;
+  justify-content: center;
+}
+.runtime-stage-mobile {
+  background: var(--surface-200);
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md-px);
+  padding: var(--space-16);
+  overflow: auto;
+}
+.runtime-frame, .runtime-terminal-screen, .runtime-placeholder, .runtime-markdown {
+  flex: 1 1 auto;
+  min-height: min(62vh, 520px);
   width: 100%;
   overflow: hidden;
   border: 1px solid var(--stroke);
   border-radius: var(--radius-md-px);
 }
+.runtime-frame-mobile {
+  flex: 0 0 auto;
+  width: 390px;
+  max-width: 100%;
+  min-height: min(68vh, 660px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .08);
+}
 .runtime-frame { background: #fff; }
+.runtime-markdown {
+  background: var(--surface-000);
+  padding: var(--space-24, 24px);
+  overflow: auto;
+  line-height: 1.6;
+}
+.runtime-markdown h1, .runtime-markdown h2, .runtime-markdown h3 {
+  margin-top: 1.25em;
+  margin-bottom: .5em;
+  line-height: 1.25;
+}
+.runtime-markdown h1:first-child, .runtime-markdown h2:first-child { margin-top: 0; }
+.runtime-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+}
+.runtime-markdown th, .runtime-markdown td {
+  border: 1px solid var(--stroke);
+  padding: 6px 10px;
+  text-align: left;
+}
+.runtime-markdown pre {
+  padding: 12px;
+  border-radius: var(--radius-sm-px);
+  background: var(--surface-200);
+  overflow: auto;
+}
+.runtime-md-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
 .runtime-terminal-screen { background: var(--surface-000); padding: var(--space-8); }
 .runtime-terminal-screen .xterm { height: 100%; }
 .runtime-placeholder { display: grid; place-items: center; padding: var(--space-16); color: var(--secondary); }

@@ -2,6 +2,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+import re
 from typing import AsyncIterator
 from uuid import uuid4
 from fastapi import FastAPI, Request
@@ -41,6 +42,7 @@ def create_app(database: str | None = None, call: ModelCall | None = None, *, pa
         app.state.harness.experiments.startup_smoke = app.state.runtime.startup_smoke
         app.state.harness.experiments.typeform_smoke = app.state.runtime.typeform_smoke
         app.state.harness.experiments.linear_smoke = app.state.runtime.linear_smoke
+        app.state.harness.experiments.webapp_smoke = app.state.runtime.webapp_smoke
         try:
             yield
         finally:
@@ -52,11 +54,13 @@ def create_app(database: str | None = None, call: ModelCall | None = None, *, pa
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
     allowed = {"http://localhost:43188", "http://127.0.0.1:43188", "http://localhost:43189", "http://127.0.0.1:43189", "http://localhost:43187", "http://127.0.0.1:43187"}
     allowed.update(x.strip() for x in os.getenv("CHORUS_ALLOWED_ORIGINS", "").split(",") if x.strip())
+    preview_route = re.compile(r"^/api/v2/sessions/[a-z0-9][a-z0-9-]{0,79}/preview/(?:[a-f0-9]{40}|[a-f0-9]{64})/.+")
     @app.middleware("http")
     async def request_context(request: Request, next_handler: RequestResponseEndpoint) -> Response:
         request.state.request_id = str(uuid4())
         origin = request.headers.get("origin")
-        if origin and origin not in allowed:
+        preview_read = request.method in {"GET", "HEAD"} and preview_route.fullmatch(request.url.path) is not None
+        if origin and origin not in allowed and not preview_read:
             return JSONResponse(APIError(error="Origin is not allowed.", code="FORBIDDEN", requestId=request.state.request_id).model_dump(), status_code=403)
         response = await next_handler(request)
         response.headers["X-Request-ID"] = request.state.request_id

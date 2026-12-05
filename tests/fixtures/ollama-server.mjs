@@ -103,7 +103,69 @@ const server = createServer(async (request, response) => {
     const doneTodos = (stateData.todos || []).map((item) => ({ id: item.id, content: item.content, status: "done" }));
     const action = (tool, args = {}) => ({ tool, arguments: args });
     let value;
-    if (humanPost) {
+    if (body.messages[1]?.content.startsWith("Build an Orbit Dossier static preview")) {
+      const opened = past.findLast((item) => item.status === "open");
+      const last = past.at(-1);
+      const v1Merged = past.some((item) => item.status === "merged" && item.description === "Publish Orbit Dossier v1");
+      if (humanPost) {
+        value = action("workspace_write", {
+          path: "deliverables/index.html",
+          content:
+            '<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="./styles.css"></head>' +
+            '<body><h1>Orbit Dossier v2</h1><p id="module-status">pending</p><p id="sandbox-status">pending</p>' +
+            '<script type="module" src="./app.js"></script></body></html>\n',
+        });
+      } else if (v1Merged || last?.description === "Publish Orbit Dossier v2" || last?.subject === "Update Orbit Dossier to v2") {
+        if (stateData.changedFileCount > 0) {
+          value = action("git_commit", { message: "Update Orbit Dossier to v2" });
+        } else if (stateData.unmergedCommits && last?.status === "open") {
+          value = action("pr_merge", { id: last.id });
+        } else if (stateData.unmergedCommits) {
+          value = action("pr_open", { description: "Publish Orbit Dossier v2", tasks: [] });
+        } else {
+          value = action("agent_idle", { summary: "Updated Orbit Dossier to v2." });
+        }
+      } else {
+        const initialSteps = [
+          action("workspace_write", {
+            path: "deliverables/index.html",
+            content:
+              '<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="./styles.css"></head>' +
+              '<body><h1>Orbit Dossier v1</h1><p id="module-status">pending</p><p id="sandbox-status">pending</p>' +
+              '<script type="module" src="./app.js"></script></body></html>\n',
+          }),
+          action("workspace_write", {
+            path: "deliverables/styles.css",
+            content: "body { background-color: rgb(15, 23, 42); color: rgb(248, 250, 252); font-family: sans-serif; }\n",
+          }),
+          action("workspace_write", {
+            path: "deliverables/data.json",
+            content: JSON.stringify({ mission: "mars-orbiter", deltaV: 3.6 }) + "\n",
+          }),
+          action("workspace_write", {
+            path: "deliverables/app.js",
+            content: [
+              'const data = await (await fetch("./data.json")).json();',
+              'document.getElementById("module-status").textContent = `JSON loaded: ${data.mission}`;',
+              "let parentBlocked = false;",
+              "try { void window.parent.document.title; } catch { parentBlocked = true; }",
+              "let apiBlocked = false;",
+              'try { const r = await fetch("/api/chorus/v2/sessions"); apiBlocked = !r.ok; } catch { apiBlocked = true; }',
+              'document.getElementById("sandbox-status").textContent = `parent-blocked: ${parentBlocked}; api-blocked: ${apiBlocked}`;',
+            ].join("\n") + "\n",
+          }),
+          action("workspace_write", {
+            path: "deliverables/notes.md",
+            content: "# Mission Notes\n\n| Target | Delta-V |\n| --- | --- |\n| Mars | 3.6 km/s |\n",
+          }),
+          action("git_commit", { message: "Add Orbit Dossier v1 multi-file deliverable" }),
+          action("pr_open", { description: "Publish Orbit Dossier v1", tasks: [] }),
+          action("pr_merge", { id: opened?.id }),
+          action("agent_idle", { summary: "Merged Orbit Dossier v1." }),
+        ];
+        value = initialSteps[Math.min(past.length, initialSteps.length - 1)];
+      }
+    } else if (humanPost) {
       value = action("board_write", {
         text: `Updated per human direction: ${String(humanPost.data?.text || "").slice(0, 120)}`,
         channel: "general",

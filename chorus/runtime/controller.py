@@ -28,7 +28,15 @@ _SMOKE_CHECKS = {
     "typeform-smoke": ("Typeform response smoke test", 48),
     "linear-smoke": ("Linear issue smoke test", 42),
     "startup-smoke": ("application startup smoke test", None),
+    "webapp-smoke": ("web application smoke test", 45),
 }
+
+
+def _bounded_excerpt(text: str, limit: int = 320) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return "…" + cleaned[-(limit - 1):]
 
 
 class Controller:
@@ -153,6 +161,15 @@ class Controller:
             try:
                 async with asyncio.timeout(100):
                     await workspace.create(await request.read(), image, self.group, self.registry)
+                    if action == "webapp-smoke":
+                        stage = "frontend build"
+                        build_code, build_out, build_err = await docker(
+                            "exec", workspace.name, "python3", "/opt/chorus/runner.py", "build", "frontend", timeout=60,
+                        )
+                        if build_code:
+                            excerpt = _bounded_excerpt((build_out + b"\n" + build_err).decode("utf-8", errors="replace"))
+                            detail = f"Frontend build failed: {excerpt}" if excerpt else "Frontend build failed."
+                            return result("failed", detail[:500])
                     for stage, port in (("backend", 3001), ("frontend", 3000)):
                         await workspace.start_service(stage, port)
                     if timeout is None:
@@ -165,7 +182,9 @@ class Controller:
                         )
                     for role, (job, _) in workspace.jobs.items():
                         if job.done():
-                            return result("failed", f"The {role} exited during the {label}.")
+                            excerpt = _bounded_excerpt(workspace.logs.get(role, "")) if action == "webapp-smoke" else ""
+                            detail = f"The {role} exited during the {label}." + (f" Output: {excerpt}" if excerpt else "")
+                            return result("failed", detail[:500])
                     if timeout is None:
                         return result("passed", "Startup only. The frontend and backend listened on their expected ports and remained running.")
                     if code:
@@ -173,11 +192,16 @@ class Controller:
                     checked = json.loads(output)
                     if checked["status"] not in {"passed", "failed", "unavailable"}:
                         raise ValueError("Invalid smoke result")
-                    return result(checked["status"], checked["detail"])
+                    return result(checked["status"], str(checked["detail"])[:500])
             except TimeoutError:
                 return result("unavailable", f"The isolated {label} timed out.")
             except RuntimeError as error:
-                return result("failed" if stage else "unavailable", str(error).removesuffix(" Check its output below."))
+                base_detail = str(error).removesuffix(" Check its output below.")
+                if action == "webapp-smoke" and stage in {"backend", "frontend"}:
+                    excerpt = _bounded_excerpt(workspace.logs.get(stage, ""))
+                    if excerpt:
+                        base_detail = f"{base_detail} Output: {excerpt}"
+                return result("failed" if stage else "unavailable", base_detail[:500])
             except (OSError, ValueError, KeyError, TypeError):
                 return result("unavailable", "The isolated smoke runner could not report a result.")
             finally:

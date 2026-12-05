@@ -20,8 +20,9 @@ from uuid import uuid4
 
 from chorus.harness import app_coordination, typescript_exports
 from chorus.harness.models import (
-    ArtifactCheck, FrozenRepositoryIntegration, FrozenWorkerIntegration, FrozenWorktreeChanges,
-    RepositoryCommitDiff, RepositoryEntry, RepositoryFile, RepositoryTree,
+    ArtifactCheck, DeliverablePreviewFile, DeliverablePreviewList, FrozenRepositoryIntegration,
+    FrozenWorkerIntegration, FrozenWorktreeChanges, RepositoryCommitDiff, RepositoryEntry,
+    RepositoryFile, RepositoryTree,
 )
 from chorus.harness.experiment_paths import experiment_output_path
 from chorus.harness.experiment_tools import file_path, write_file
@@ -41,6 +42,41 @@ _PRIVATE = {".ssh", ".aws", ".azure", ".gcloud", ".gnupg", ".npmrc", ".netrc", "
 _PRIVATE_PATTERNS = ("*.pem", "*.key", "*.p12", "*.pfx", "*.sqlite*", "*.db", "*.db-*", "*.log", "*.zip", "*.tar*", "*.gguf", "*.safetensors")
 _MAX_STARTER_FILE = 5 * 1024 * 1024
 _MAX_STARTER_BYTES = 50 * 1024 * 1024
+PREVIEW_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wasm": "application/wasm",
+    ".md": "text/markdown; charset=utf-8",
+    ".markdown": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _preview_mime(path: str) -> str:
+    return PREVIEW_MIME_TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
+
+
+def _deliverable_kind(path: str) -> str:
+    suffix = Path(path).suffix.lower()
+    if suffix in {".html", ".htm"}:
+        return "html"
+    if suffix in {".md", ".markdown"}:
+        return "markdown"
+    return "asset"
 
 
 def validate_scaffold(source: Path) -> None:
@@ -133,9 +169,10 @@ def _copy_scaffold(source: Path, destination: Path) -> None:
 
 
 class ExperimentGit:
-    def __init__(self, runs_root: Path, scaffold_root: Path):
+    def __init__(self, runs_root: Path, scaffold_root: Path, council_scaffold_root: Path | None = None):
         self.runs_root = Path(runs_root).resolve()
         self.scaffold_root = Path(scaffold_root).resolve()
+        self.council_scaffold_root = Path(council_scaffold_root).resolve() if council_scaffold_root is not None else self.scaffold_root
 
     def _session(self, session_id: str) -> Path:
         return self.runs_root / _identifier(session_id)
@@ -155,9 +192,10 @@ class ExperimentGit:
 
     def initialize(self, session_id: str, participant_ids: list[str], *, source: Path | None = None,
                    base_commit: str | None = None, base_tree: str | None = None,
-                   workspace_mode: str | None = None) -> dict:
+                   workspace_mode: str | None = None, use_council_starter: bool = False) -> dict:
+        active_scaffold = self.council_scaffold_root if use_council_starter else self.scaffold_root
         if source is None and workspace_mode != "deliverables":
-            validate_scaffold(self.scaffold_root)
+            validate_scaffold(active_scaffold)
         session = self._session(session_id)
         branches = [(actor, f"agents/{_identifier(actor)}") for actor in participant_ids]
         if len({actor for actor, _ in branches}) != len(branches):
@@ -184,8 +222,8 @@ class ExperimentGit:
                     _git(repo, "commit", "--allow-empty", "-m", "Deliverables workspace baseline")
                 else:
                     for folder in ("frontend", "backend"):
-                        _copy_scaffold(self.scaffold_root / folder, repo / folder)
-                    (info / "exclude").write_text("/SPEC.md\n/backend/data.sqlite\n", encoding="utf-8")
+                        _copy_scaffold(active_scaffold / folder, repo / folder)
+                    (info / "exclude").write_text("/SPEC.md\n/backend/data.sqlite\n/backend/data.sqlite-shm\n/backend/data.sqlite-wal\n", encoding="utf-8")
                     _git(repo, "add", "--all")
                     _git(repo, "commit", "--allow-empty", "-m", "Starter scaffold baseline")
             else:
@@ -860,6 +898,100 @@ class ExperimentGit:
         if not signature or not content.startswith(signature):
             raise ChorusError("NOT_FOUND", "This repository image format cannot be previewed.", 404)
         return content, mime
+
+    def list_deliverables(
+        self,
+        session_id: str,
+        revision: str | None = None,
+        *,
+        preferred_entry: str | None = None,
+        workspace_mode: str | None = None,
+    ) -> DeliverablePreviewList:
+        with self._locked(session_id) as session:
+            repo = session / "repository"
+            head = self._browse_head(repo, "main")
+            if revision is None:
+                revision = head
+            elif not _OBJECT_ID.fullmatch(revision) or not self._ancestor(repo, revision, head):
+                raise ChorusError("NOT_FOUND", "That revision is not on main.", 404)
+            listing = _git(repo, "ls-tree", "-rlz", revision, "--", "deliverables", binary=True).stdout
+        raw_rows = [row for row in listing.rstrip(b"\0").split(b"\0") if row]
+        files: list[DeliverablePreviewFile] = []
+        truncated = False
+        for row in raw_rows:
+            metadata, _, encoded_path = row.partition(b"\t")
+            parts = metadata.split()
+            if len(parts) < 4:
+                continue
+            mode, kind, _, size_raw = parts[:4]
+            if kind != b"blob" or mode not in {b"100644", b"100755"}:
+                continue
+            try:
+                rel_path = encoded_path.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            segments = rel_path.split("/")
+            if len(segments) < 2 or segments[0] != "deliverables":
+                continue
+            if any(part in {"", ".", ".."} or part.startswith(".") for part in segments[1:]):
+                continue
+            if len(files) >= _MAX_TREE_ENTRIES:
+                truncated = True
+                break
+            files.append(DeliverablePreviewFile(
+                path=rel_path,
+                kind=_deliverable_kind(rel_path),  # type: ignore[arg-type]
+                mime=_preview_mime(rel_path),
+                size=int(size_raw),
+            ))
+        previewable_paths = {item.path for item in files if item.kind in {"html", "markdown"}}
+        entry_path: str | None = None
+        if preferred_entry and preferred_entry in previewable_paths:
+            entry_path = preferred_entry
+        elif "deliverables/index.html" in previewable_paths:
+            entry_path = "deliverables/index.html"
+        else:
+            html_files = sorted(
+                (item.path for item in files if item.kind == "html"),
+                key=lambda value: (value.count("/"), value),
+            )
+            md_files = sorted(
+                (item.path for item in files if item.kind == "markdown"),
+                key=lambda value: (value.count("/"), value),
+            )
+            if html_files:
+                entry_path = html_files[0]
+            elif md_files:
+                entry_path = md_files[0]
+        return DeliverablePreviewList(
+            revision=revision,
+            workspaceMode=workspace_mode,  # type: ignore[arg-type]
+            entryPath=entry_path,
+            files=files,
+            truncated=truncated,
+        )
+
+    def read_deliverable_blob(self, session_id: str, revision: str, path: str) -> tuple[bytes, str]:
+        if (not _OBJECT_ID.fullmatch(revision) or not path or len(path) > 1024 or "\0" in path or "\\" in path
+                or path.startswith("/")):
+            raise ChorusError("INVALID_REQUEST", "Choose a valid file inside deliverables/.", 400)
+        segments = path.split("/")
+        if any(part in {"", ".", ".."} or part.casefold() == ".git" for part in segments):
+            raise ChorusError("INVALID_REQUEST", "Choose a valid file inside deliverables/.", 400)
+        if segments[0] != "deliverables" or len(segments) < 2:
+            raise ChorusError("FORBIDDEN", "Preview is restricted to committed files inside deliverables/.", 403)
+        with self._locked(session_id) as session:
+            repo = session / "repository"
+            if not self._ancestor(repo, revision, self._browse_head(repo, "main")):
+                raise ChorusError("NOT_FOUND", "That revision is not on main.", 404)
+            entry = self._artifact_entry(repo, revision, path)
+            if entry is None or entry[1] != b"blob" or entry[0] not in {b"100644", b"100755"}:
+                raise ChorusError("NOT_FOUND", "Deliverable file not found.", 404)
+            oid = entry[2]
+            if int(_git(repo, "cat-file", "-s", oid).stdout) > _MAX_STARTER_FILE:
+                raise ChorusError("CAPACITY", "Deliverable preview files are limited to 5 MiB.", 409)
+            content = _git(repo, "cat-file", "blob", oid, binary=True).stdout
+        return content, _preview_mime(path)
 
     def judge_checkout(self, session_id: str, commit: str) -> Path:
         if not _OBJECT_ID.fullmatch(commit):

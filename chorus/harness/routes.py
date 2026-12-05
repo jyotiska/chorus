@@ -9,7 +9,7 @@ from fastapi.responses import Response, StreamingResponse
 from chorus.harness import deepswe, public_checks
 from chorus.harness.campaign import checked_profile
 from chorus.harness.models import (
-    BoardChannel, BoardPostResponse, CampaignSummary, DeepSWECatalog, DeepSWECatalogEntry, DeepSWECampaign, DeepSWECampaignRequest, DeepSWEComparison, DeepSWERequest, ExperimentCatalog, ExperimentConfig, ExperimentTasks, ExperimentUsageReport, HarnessCatalog, HarnessCommand, HarnessConfig,
+    BoardChannel, BoardPostResponse, CampaignSummary, DeepSWECatalog, DeepSWECatalogEntry, DeepSWECampaign, DeepSWECampaignRequest, DeepSWEComparison, DeepSWERequest, DeliverablePreviewList, ExperimentCatalog, ExperimentConfig, ExperimentTasks, ExperimentUsageReport, HarnessCatalog, HarnessCommand, HarnessConfig,
     HarnessSnapshot, HumanBoardPost, ModelInfo, Record, RecordPage, RepositoryCommitDiff, RepositoryFile, RepositoryTree, TeamGeneration,
     TeamGenerationRequest, TerminalTicket, UsageReport, WorkspaceAction, WorkspaceRuntime,
 )
@@ -186,6 +186,40 @@ def repository_image(request: Request, sid: str, revision: str = Query(max_lengt
                      path: str = Query(min_length=1, max_length=1024), branch: str = Query(default="main", max_length=90)):
     data, media = repository_for(service(request), sid, branch).browse_image(sid, branch, revision, path)
     return Response(data, media_type=media, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+@router.get("/sessions/{sid}/deliverables", response_model=DeliverablePreviewList)
+def session_deliverables(request: Request, sid: str, revision: str | None = Query(default=None, max_length=64)):
+    svc = service(request)
+    experiment = svc.repo.get(sid).experiment
+    if experiment is None or experiment.deepswe is not None:
+        raise ChorusError("NOT_FOUND", "This session has no deliverable repository.", 404)
+    target = revision or (experiment.frozen.mainCommit if experiment.frozen else experiment.repository.mainCommit)
+    return svc.experiments.git.list_deliverables(
+        sid,
+        target,
+        preferred_entry=experiment.entryPath,
+        workspace_mode=experiment.workspaceMode,
+    )
+
+
+@router.get("/sessions/{sid}/preview/{revision}/{path:path}", response_class=Response)
+def session_deliverable_preview(request: Request, sid: str, revision: str, path: str):
+    svc = service(request)
+    experiment = svc.repo.get(sid).experiment
+    if experiment is None or experiment.deepswe is not None:
+        raise ChorusError("NOT_FOUND", "This session has no deliverable repository.", 404)
+    data, media = svc.experiments.git.read_deliverable_blob(sid, revision, path)
+    headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, max-age=300",
+    }
+    if media.startswith("text/html"):
+        headers["Content-Security-Policy"] = "sandbox allow-scripts allow-downloads"
+    return Response(data, media_type=media, headers=headers)
 
 
 @router.get("/sessions/{sid}/runtime", response_model=WorkspaceRuntime)

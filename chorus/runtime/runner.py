@@ -2,10 +2,12 @@
 
 import asyncio
 from contextlib import suppress
+from hashlib import sha256
 import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,6 +19,7 @@ import time
 ROOT = Path("/workspace")
 ROLES = {"backend": 3001, "frontend": 3000}
 REGISTRY = 4873
+STARTER_DEPS = Path(os.getenv("CHORUS_STARTER_DEPS_DIR", "/opt/chorus/council-starter-deps"))
 
 
 async def registry_relay(reader, writer):
@@ -115,6 +118,67 @@ def check(port):
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _file_digest(path: Path) -> str | None:
+    try:
+        return sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def link_cached_modules(role: str, directory: Path) -> bool:
+    cache_dir = STARTER_DEPS / role
+    cached_modules = cache_dir / "node_modules"
+    lock_digest = _file_digest(directory / "package-lock.json")
+    cached_digest = _file_digest(cache_dir / "package-lock.json")
+    if not lock_digest or lock_digest != cached_digest or not cached_modules.is_dir():
+        return False
+    target = directory / "node_modules"
+    try:
+        target.mkdir(exist_ok=True)
+        for child in cached_modules.iterdir():
+            dest = target / child.name
+            if not dest.exists() and not dest.is_symlink():
+                dest.symlink_to(child)
+        return True
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
+        return False
+
+
+def ensure_dependencies(role: str, directory: Path, manifest: dict, env: dict) -> None:
+    if not (manifest.get("dependencies") or manifest.get("devDependencies")):
+        return
+    if (directory / "node_modules").is_dir():
+        return
+    if link_cached_modules(role, directory):
+        return
+    install = ["ci"] if (directory / "package-lock.json").is_file() else ["install", "--no-package-lock"]
+    subprocess.run(["npm", *install], check=True, cwd=directory, env=env)
+
+
+def build(role: str) -> int:
+    if role not in ROLES:
+        raise ValueError("Unknown app service")
+    directory = ROOT / role
+    manifest_path = directory / "package.json"
+    if not manifest_path.is_file():
+        return 0
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        scripts = manifest.get("scripts", {})
+        if not isinstance(scripts.get("build"), str):
+            return 0
+    except (OSError, AttributeError, ValueError):
+        print(f"{role}/package.json is invalid JSON.", flush=True)
+        return 1
+    env = {**os.environ, "HOST": "127.0.0.1", "BACKEND_URL": f"http://127.0.0.1:{ROLES['backend']}"}
+    try:
+        ensure_dependencies(role, directory, manifest, env)
+        return subprocess.run(["npm", "run", "build"], cwd=directory, env=env).returncode
+    except subprocess.CalledProcessError as error:
+        return error.returncode
+
+
 def project(role):
     port = ROLES[role]
     directory = ROOT / role
@@ -139,11 +203,10 @@ def project(role):
     env = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1",
            "BACKEND_URL": f"http://127.0.0.1:{ROLES['backend']}"}
     try:
-        if manifest.get("dependencies") or manifest.get("devDependencies"):
-            install = ["ci"] if (directory / "package-lock.json").is_file() else ["install", "--no-package-lock"]
-            subprocess.run(["npm", *install], check=True, cwd=directory, env=env)
+        ensure_dependencies(role, directory, manifest, env)
         command = ["npm", "run", script]
-        if "vite" in scripts[script].split():
+        tokens = scripts[script].split()
+        if "vite" in tokens and "--port" not in tokens:
             command.extend(["--", "--port", str(port), "--strictPort"])
         return subprocess.run(command, cwd=directory, env=env).returncode
     except subprocess.CalledProcessError as error:
@@ -178,6 +241,8 @@ if __name__ == "__main__":
         relay(int(args[0]))
     elif action == "project":
         sys.exit(project(args[0]))
+    elif action == "build":
+        sys.exit(build(args[0]))
     elif action == "stop":
         stop(args[0])
     elif action == "wait":

@@ -205,6 +205,16 @@ def tool_schema(phase, *, custom=False, repository_task=False, public_checks=Fal
             "main_read": ("Read a committed shared file on main. Use the mainCommit from submission_status and offset 0 initially.",
                           parameters(path=S, revision=S, offset=I)),
         }
+        if app_checks:
+            tools["app_checks_read"] = (
+                "Read the latest web application build, boot, and browser console smoke check status, including current mainCommit.",
+                parameters(),
+            )
+            tools["app_checks_run"] = (
+                "Run the generic webapp build, boot, and headless Chromium console smoke check on merged main. "
+                "Pass the full mainCommit SHA from app_checks_read or submission_status.",
+                parameters(commit=S),
+            )
         if public_checks:
             tools["public_check_run"] = ("Request an approved public check for the current merged main commit. Use the full commit SHA.",
                                          parameters(checkId=S, commit=S))

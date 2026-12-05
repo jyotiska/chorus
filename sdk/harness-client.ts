@@ -21,6 +21,8 @@ export type HarnessRecord = H["page"]["records"][number];
 export type RepositoryTree = H["repositoryTree"];
 export type RepositoryFile = H["repositoryFile"];
 export type RepositoryCommitDiff = H["repositoryCommitDiff"];
+export type DeliverablePreviewList = H["deliverablesPreview"];
+export type DeliverablePreviewFile = DeliverablePreviewList["files"][number];
 export type ExperimentTasks = H["experimentTasks"];
 export type TodoItem = NonNullable<HarnessSnapshot["workers"][number]["todos"]>[number];
 export type WorkspaceRuntime = H["workspaceRuntime"];
@@ -150,6 +152,14 @@ export class HarnessClient {
   }
   repositoryImage(id: string, branch: string, revision: string, path: string): string {
     return `${this.base}/sessions/${encodeURIComponent(id)}/repository/image?${new URLSearchParams({ branch, revision, path })}`;
+  }
+  async deliverables(id: string, revision?: string): Promise<DeliverablePreviewList> {
+    const params = revision ? `?${new URLSearchParams({ revision })}` : "";
+    return parse(await this.request(`/sessions/${encodeURIComponent(id)}/deliverables${params}`), "DeliverablePreviewList");
+  }
+  deliverablePreviewUrl(id: string, revision: string, path: string): string {
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    return `${this.base}/sessions/${encodeURIComponent(id)}/preview/${encodeURIComponent(revision)}/${encodedPath}`;
   }
   async runtime(id: string): Promise<WorkspaceRuntime> {
     return parse(await this.request(`/sessions/${encodeURIComponent(id)}/runtime`), "WorkspaceRuntime");
