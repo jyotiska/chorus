@@ -8,6 +8,7 @@ import {
   CircleStop,
   Clock3,
   FileText,
+  FlaskConical,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -19,6 +20,7 @@ import {
   HarnessClient,
   type HarnessSnapshot,
 } from "@/lib/api/chorus/harness-client";
+import { isCouncilSession } from "@/lib/api/chorus/harness-workspace";
 import Link from "next/link";
 import shared from "@/lib/api/chorus/harness-workspace.module.css";
 import { CommandPalette, Kbd, modKey, type Command } from "./command-palette";
@@ -58,9 +60,19 @@ export function runStatus(run: Pick<HarnessSnapshot, "status" | "experiment">): 
 
 export function StatusGlyph({ tone, status }: { tone: Tone; status: string }) {
   if (tone === "live") return <span className={`status-dot ${status}`} aria-hidden="true" />;
+  if (status === "idle") return <span className="status-ring-idle" aria-hidden="true" />;
   const Icon = tone === "ok" ? Check : tone === "bad" ? X : tone === "warn" ? (status === "stopping" ? Clock3 : Pause)
     : status === "killed" ? CircleStop : CircleDashed;
   return <Icon aria-hidden="true" />;
+}
+
+function RailStatusDot({ status, tone }: { status: string; tone: Tone }) {
+  if (tone === "live") return <span className={`rail-dot rail-dot-live ${status}`} aria-hidden="true" />;
+  if (status === "idle") return <span className="rail-dot rail-dot-idle" aria-hidden="true" />;
+  if (tone === "ok") return <Check className="rail-dot-icon tone-ok" aria-hidden="true" />;
+  if (tone === "warn") return <span className="rail-dot rail-dot-warn" aria-hidden="true" />;
+  if (tone === "bad") return <span className="rail-dot rail-dot-bad" aria-hidden="true" />;
+  return <span className="rail-dot rail-dot-muted" aria-hidden="true" />;
 }
 
 /** Relative while a run is live, clock time today, date before that. */
@@ -172,11 +184,14 @@ type Props = {
   commands?: Command[];
   actions?: ReactNode;
   headerDetails?: ReactNode;
+  customStatus?: ReactNode;
   snapshot?: HarnessSnapshot;
   onNew?: () => void;
   busy?: boolean;
   archive?: boolean;
   experimentSetup?: boolean;
+  minimalHeader?: boolean;
+  council?: boolean;
 };
 
 export function Shell({
@@ -184,11 +199,14 @@ export function Shell({
   title,
   actions,
   headerDetails,
+  customStatus,
   snapshot,
   onNew,
   busy,
   archive,
   experimentSetup,
+  minimalHeader,
+  council,
   commands = [],
 }: Props) {
   const [list, setList] = useState<HarnessSnapshot[]>([]);
@@ -209,13 +227,18 @@ export function Shell({
       } else if (key === "b") {
         event.preventDefault();
         setCollapsed((value) => !value);
+      } else if (key === "n" && onNew) {
+        event.preventDefault();
+        onNew();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [onNew]);
   const status = snapshot?.status;
   const active = status === "running" || status === "reviewing";
+  const isCouncil = Boolean(council || (snapshot && isCouncilSession(snapshot)));
+  const legacyExperiment = Boolean(snapshot?.experiment && !isCouncil);
   const compact = Boolean(snapshot || experimentSetup || archive);
   useEffect(() => {
     let mounted = true;
@@ -258,19 +281,43 @@ export function Shell({
           <PanelLeftClose />
         </button>
       </div>
-      {onNew ? (
-        <button className="new-session" disabled={busy} onClick={onNew}>
-          <Plus />
-          {experimentSetup || snapshot?.experiment
-            ? "New experiment"
-            : active ? "Pause and return to setup" : "New session"}
+      <div className="rail-actions">
+        {onNew ? (
+          <button
+            className="new-session"
+            disabled={busy}
+            title={experimentSetup || isCouncil ? `New session (${mod}N)` : undefined}
+            onClick={onNew}
+          >
+            <Plus />
+            <span>
+              {legacyExperiment
+                ? "New experiment"
+                : experimentSetup || isCouncil
+                  ? "New"
+                  : active ? "Pause and return to setup" : "New session"}
+            </span>
+            {(experimentSetup || isCouncil) && <Kbd keys={[mod, "N"]} />}
+          </button>
+        ) : (
+          <Link className="new-session" href="/?new=1">
+            <Plus />
+            <span>New</span>
+            <Kbd keys={[mod, "N"]} />
+          </Link>
+        )}
+        <button
+          type="button"
+          className="rail-search-btn"
+          aria-label="Search runs and actions"
+          title={`Search runs and actions (${mod}K)`}
+          onClick={() => setPalette(true)}
+        >
+          <Search />
+          <span>Search</span>
+          <Kbd keys={[mod, "K"]} />
         </button>
-      ) : (
-        <Link className="new-session" href="/?new=1">
-          <Plus />
-          New session
-        </Link>
-      )}
+      </div>
       <nav className="run-list" aria-label="Recent sessions">
         {["Running", "Today", "Earlier"].map((group) => {
           const members = runs.filter((run) => railGroup(run) === group);
@@ -286,13 +333,13 @@ export function Shell({
                     href={sessionHref(run.id)}
                     title={run.problem.title}
                     aria-current={run.id === snapshot?.id ? "page" : undefined}
+                    className="rail-run-row"
                   >
-                    <span className="run-name">{run.problem.title}</span>
+                    <div className="rail-run-top">
+                      <RailStatusDot status={run.status} tone={state.tone} />
+                      <span className="run-name">{run.problem.title}</span>
+                    </div>
                     <small className="run-meta">
-                      <span className={`run-state tone-${state.tone}`}>
-                        <StatusGlyph tone={state.tone} status={run.status} />
-                        {state.label}
-                      </span>
                       <span className="run-detail">{railDetail(run)}</span>
                       <RailTime run={run} live={group === "Running"} />
                     </small>
@@ -330,7 +377,7 @@ export function Shell({
   );
   return (
     <div
-      className={`chorus-shell ${shared.darkWorkspace}${compact ? " compact-shell" : ""}${snapshot ? " live-shell" : ""}${experimentSetup ? " experiment-setup" : ""}${collapsed ? " rail-collapsed" : ""}`}
+      className={`chorus-shell ${shared.darkWorkspace}${compact ? " compact-shell" : ""}${snapshot ? " live-shell" : ""}${isCouncil ? " council-shell" : ""}${experimentSetup ? " experiment-setup" : ""}${minimalHeader ? " minimal-header-shell" : ""}${collapsed ? " rail-collapsed" : ""}`}
     >
       <aside className="desktop-rail">{rail}</aside>
       {mobileOpen && (
@@ -339,7 +386,7 @@ export function Shell({
         </Sheet>
       )}
       <main className="work-area">
-        <header className="work-header">
+        <header className={`work-header${minimalHeader ? " work-header-minimal" : ""}`}>
           <button
             className="icon-btn mobile-menu"
             aria-label="Open sessions"
@@ -365,13 +412,15 @@ export function Shell({
               )}
             </>
           )}
-          <div className="header-titles">
-            {!compact && <span className="header-context">Workspace</span>}
-            <h1 title={snapshot ? title : undefined}>{title}</h1>
-          </div>
+          {!minimalHeader && (
+            <div className="header-titles">
+              {!compact && <span className="header-context">Workspace</span>}
+              <h1 title={snapshot ? title : undefined}>{title}</h1>
+            </div>
+          )}
           {snapshot && (
             <div className="run-header-details">
-              {status && (() => {
+              {customStatus ?? (status && (() => {
                 const state = runStatus(snapshot);
                 return (
                   <span className={`run-status ${status}`} role="status">
@@ -379,21 +428,23 @@ export function Shell({
                     {state.label}
                   </span>
                 );
-              })()}
+              })())}
               {headerDetails}
             </div>
           )}
           <div className="header-actions">
-            <button
-              className="search-btn"
-              aria-label="Search runs and actions"
-              title={`Search runs and actions (${mod}K)`}
-              onClick={() => setPalette(true)}
-            >
-              <Search />
-              <span className="search-label">Search</span>
-              <Kbd keys={[mod, "K"]} />
-            </button>
+            {(!isCouncil && !minimalHeader || collapsed) && (
+              <button
+                className="search-btn"
+                aria-label="Search runs and actions"
+                title={`Search runs and actions (${mod}K)`}
+                onClick={() => setPalette(true)}
+              >
+                <Search />
+                {!isCouncil && <span className="search-label">Search</span>}
+                {!isCouncil && <Kbd keys={[mod, "K"]} />}
+              </button>
+            )}
             {actions}
           </div>
         </header>
@@ -407,13 +458,14 @@ export function Shell({
           commands={[
             ...commands,
             ...(onNew ? [{
-              id: "new", group: "Go to", label: experimentSetup || snapshot?.experiment ? "New experiment" : "New session",
-              icon: <Plus />, run: onNew,
+              id: "new", group: "Go to", label: legacyExperiment ? "New experiment" : experimentSetup || isCouncil ? "New session" : "New session",
+              icon: <Plus />, keys: [mod, "N"], run: onNew,
             }] : []),
             {
               id: "sidebar", group: "Go to", label: collapsed ? "Expand sidebar" : "Collapse sidebar",
               icon: collapsed ? <PanelLeftOpen /> : <PanelLeftClose />, keys: [mod, "B"], run: () => setCollapsed(!collapsed),
             },
+            { id: "deepswe", group: "Go to", label: "DeepSWE benchmark", icon: <FlaskConical />, run: () => openPage("/deepswe") },
             { id: "archive", group: "Go to", label: "Archive", icon: <Archive />, run: () => openPage("/archive") },
             ...runs.filter((run) => run.id !== snapshot?.id).slice(0, 12).map((run) => ({
               id: `run-${run.id}`, group: "Runs", label: run.problem.title, hint: runStatus(run).label,

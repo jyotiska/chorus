@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   ArrowRight,
   ExternalLink,
+  FileCode2,
+  Globe,
   Monitor,
   Play,
   RefreshCw,
@@ -47,6 +49,7 @@ function resolveDeliverableRelative(basePath: string, href: string): string | nu
 
 function DeliverablesPreview({
   id,
+  hidden,
   deliverables,
   liveUpdatedRevision,
   error,
@@ -55,6 +58,7 @@ function DeliverablesPreview({
   onClearUpdatedNotice,
 }: {
   id: string;
+  hidden: boolean;
   deliverables: DeliverablePreviewList | undefined;
   liveUpdatedRevision: string | null;
   error: string;
@@ -65,7 +69,7 @@ function DeliverablesPreview({
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [autoReload, setAutoReload] = useState(true);
   const [pinnedDeliverables, setPinnedDeliverables] = useState<DeliverablePreviewList | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [navHistory, setNavHistory] = useState<{ stack: string[]; index: number }>({ stack: [], index: -1 });
   const [reloadCount, setReloadCount] = useState(0);
   const [markdown, setMarkdown] = useState<{ key: string; text: string; error: string } | null>(null);
 
@@ -79,6 +83,8 @@ function DeliverablesPreview({
     (file) => file.kind === "html" || file.kind === "markdown",
   );
 
+  const selectedPath = navHistory.index >= 0 ? navHistory.stack[navHistory.index] ?? null : null;
+
   let activeFile = previewableFiles[0] ?? null;
   if (selectedPath) {
     const match = previewableFiles.find((file) => file.path === selectedPath);
@@ -87,6 +93,20 @@ function DeliverablesPreview({
     const entry = previewableFiles.find((file) => file.path === displayed.entryPath);
     if (entry) activeFile = entry;
   }
+
+  function navigateTo(nextPath: string) {
+    if (!nextPath || nextPath === activeFile?.path) return;
+    setNavHistory((current) => {
+      const base = current.index >= 0
+        ? current.stack.slice(0, current.index + 1)
+        : activeFile ? [activeFile.path] : [];
+      const stack = [...base, nextPath];
+      return { stack, index: stack.length - 1 };
+    });
+  }
+
+  const canGoBack = navHistory.index > 0;
+  const canGoForward = navHistory.index >= 0 && navHistory.index < navHistory.stack.length - 1;
 
   const previewUrl =
     activeFile && activeRevision
@@ -135,15 +155,58 @@ function DeliverablesPreview({
   const loadedMarkdown = markdown?.key === markdownKey ? markdown : null;
 
   return (
-    <section className="runtime-pane" aria-label="Browser workspace">
-      <div className="runtime-toolbar deliverables-toolbar">
-        {previewableFiles.length > 1 ? (
-          <label className="runtime-select">
-            Deliverable
+    <section className="runtime-pane studio-browser-pane" hidden={hidden} aria-label="Browser workspace">
+      <div className="studio-browser-bar deliverables-toolbar">
+        <div className="studio-browser-nav">
+          <span
+            className={`studio-live-dot${activeFile ? " ready" : ""}`}
+            title={activeFile ? "Preview live" : "Waiting for deliverable"}
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            className="studio-browser-icon"
+            aria-label="Back"
+            title="Back"
+            disabled={!canGoBack}
+            onClick={() => setNavHistory((current) => ({ ...current, index: Math.max(0, current.index - 1) }))}
+          >
+            <ArrowLeft />
+          </button>
+          <button
+            type="button"
+            className="studio-browser-icon"
+            aria-label="Forward"
+            title="Forward"
+            disabled={!canGoForward}
+            onClick={() =>
+              setNavHistory((current) => ({
+                ...current,
+                index: Math.min(current.stack.length - 1, current.index + 1),
+              }))
+            }
+          >
+            <ArrowRight />
+          </button>
+          <button
+            type="button"
+            className="studio-browser-icon"
+            aria-label="Reload"
+            title="Reload preview"
+            onClick={reloadNow}
+          >
+            <RotateCw />
+          </button>
+        </div>
+
+        <div className="studio-url-pill">
+          <FileCode2 className="studio-url-icon" aria-hidden="true" />
+          {previewableFiles.length > 1 ? (
             <select
+              className="studio-url-select"
               aria-label="Deliverable file"
               value={activeFile?.path ?? ""}
-              onChange={(event) => setSelectedPath(event.target.value)}
+              onChange={(event) => navigateTo(event.target.value)}
             >
               {previewableFiles.map((file) => (
                 <option key={file.path} value={file.path}>
@@ -151,117 +214,122 @@ function DeliverablesPreview({
                 </option>
               ))}
             </select>
-          </label>
-        ) : activeFile ? (
-          <code className="deliverable-path" title={activeFile.path}>
-            {activeFile.path}
-          </code>
-        ) : null}
-
-        <div role="group" aria-label="Preview viewport" className="runtime-segmented">
-          <button
-            type="button"
-            aria-pressed={viewport === "desktop"}
-            onClick={() => setViewport("desktop")}
-          >
-            <Monitor />
-            Desktop
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewport === "mobile"}
-            onClick={() => setViewport("mobile")}
-          >
-            <Smartphone />
-            Mobile
-          </button>
+          ) : (
+            <code className="studio-url-path" title={activeFile?.path ?? "deliverables/"}>
+              {activeFile ? activeFile.path.replace(/^deliverables\//, "") : "deliverables/"}
+            </code>
+          )}
+          {activeRevision && (
+            <code className="studio-commit-chip" title={activeRevision}>
+              {activeRevision.slice(0, 7)}
+            </code>
+          )}
         </div>
 
-        <button type="button" onClick={reloadNow}>
-          <RotateCw />
-          Reload
-        </button>
+        <div className="studio-browser-tools">
+          <div role="group" aria-label="Preview viewport" className="studio-viewport-toggle">
+            <button
+              type="button"
+              aria-pressed={viewport === "desktop"}
+              title="Desktop viewport"
+              onClick={() => setViewport("desktop")}
+            >
+              <Monitor aria-hidden="true" />
+              <span>Desktop</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewport === "mobile"}
+              title="Mobile viewport (390px)"
+              onClick={() => setViewport("mobile")}
+            >
+              <Smartphone aria-hidden="true" />
+              <span>Mobile</span>
+            </button>
+          </div>
 
-        <button
-          type="button"
-          className={autoReload ? "runtime-toggle-active" : undefined}
-          aria-pressed={autoReload}
-          onClick={toggleAutoReload}
-        >
-          Auto-reload
-        </button>
-
-        {activeFile?.kind === "html" && previewUrl && (
-          <a
-            className="runtime-link-btn"
-            aria-label="Open in new tab"
-            title="Open in new tab"
-            href={previewUrl}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            className={`studio-browser-pill${autoReload ? " active" : ""}`}
+            aria-pressed={autoReload}
+            onClick={toggleAutoReload}
           >
-            <ExternalLink />
-            Open in new tab
-          </a>
-        )}
-
-        {activeRevision && (
-          <code className="runtime-commit" title={activeRevision}>
-            {activeRevision.slice(0, 12)}
-          </code>
-        )}
-
-        {hasPendingUpdate ? (
-          <button type="button" className="runtime-update-pill" onClick={reloadNow}>
-            <RefreshCw />
-            Updated on main · Reload
+            <span className="studio-pill-dot" aria-hidden="true" />
+            Auto-reload
           </button>
-        ) : showAutoUpdated ? (
-          <span role="status" className="runtime-updated-pill">
-            Updated on main
-          </span>
-        ) : null}
+
+          {activeFile?.kind === "html" && previewUrl && (
+            <a
+              className="studio-browser-icon studio-browser-ext"
+              aria-label="Open in new tab"
+              title="Open in new tab"
+              href={previewUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLink />
+            </a>
+          )}
+        </div>
       </div>
 
+      {(hasPendingUpdate || showAutoUpdated) && (
+        <div className="studio-update-strip">
+          {hasPendingUpdate ? (
+            <button type="button" className="studio-update-banner" onClick={reloadNow}>
+              <RefreshCw aria-hidden="true" />
+              Updated on main · Reload
+            </button>
+          ) : (
+            <span role="status" className="studio-updated-pill">
+              <span className="studio-pill-dot" aria-hidden="true" />
+              Updated on main
+            </span>
+          )}
+        </div>
+      )}
+
       {error && (
-        <p role="alert" className="runtime-error">
+        <p role="alert" className="runtime-error studio-browser-alert">
           {error}
         </p>
       )}
 
       {loading && !displayed ? (
-        <div className="runtime-placeholder" role="status">
+        <div className="runtime-placeholder studio-browser-empty" role="status">
           Loading deliverables…
         </div>
       ) : !activeFile ? (
-        <div className="runtime-placeholder runtime-empty" role="status">
+        <div className="runtime-placeholder studio-browser-empty runtime-empty" role="status">
           Waiting for council to merge the first deliverable into main…
         </div>
       ) : activeFile.kind === "html" && previewUrl ? (
-        <div className={`runtime-stage${viewport === "mobile" ? " runtime-stage-mobile" : ""}`}>
-          <iframe
-            key={`${activeRevision}:${activeFile.path}:${reloadCount}`}
-            src={previewUrl}
-            title="Deliverable preview"
-            className={`runtime-frame${viewport === "mobile" ? " runtime-frame-mobile" : ""}`}
-            sandbox="allow-scripts allow-downloads"
-            referrerPolicy="no-referrer"
-          />
+        <div className={`runtime-stage studio-browser-stage${viewport === "mobile" ? " runtime-stage-mobile" : ""}`}>
+          <div className={viewport === "mobile" ? "studio-phone-bezel" : "studio-frame-fill"}>
+            <iframe
+              key={`${activeRevision}:${activeFile.path}:${reloadCount}`}
+              src={previewUrl}
+              title="Deliverable preview"
+              className={`runtime-frame${viewport === "mobile" ? " runtime-frame-mobile" : ""}`}
+              sandbox="allow-scripts allow-downloads"
+              referrerPolicy="no-referrer"
+            />
+          </div>
         </div>
       ) : (
-        <div className={`runtime-stage${viewport === "mobile" ? " runtime-stage-mobile" : ""}`}>
+        <div className={`runtime-stage studio-browser-stage${viewport === "mobile" ? " runtime-stage-mobile" : ""}`}>
           {loadedMarkdown?.error ? (
-            <p role="alert" className="runtime-error">
+            <p role="alert" className="runtime-error studio-browser-alert">
               {loadedMarkdown.error}
             </p>
           ) : !loadedMarkdown ? (
-            <div className="runtime-placeholder" role="status">
+            <div className="runtime-placeholder studio-browser-empty" role="status">
               Loading Markdown preview…
             </div>
           ) : (
             <article
               aria-label="Markdown deliverable preview"
-              className={`runtime-markdown${viewport === "mobile" ? " runtime-frame-mobile" : ""}`}
+              className={`runtime-markdown${viewport === "mobile" ? " runtime-frame-mobile studio-phone-markdown" : ""}`}
             >
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
@@ -283,7 +351,7 @@ function DeliverablesPreview({
                         <button
                           type="button"
                           className="runtime-md-link"
-                          onClick={() => setSelectedPath(target)}
+                          onClick={() => navigateTo(target)}
                         >
                           {children}
                         </button>
@@ -318,7 +386,7 @@ function DeliverablesPreview({
   );
 }
 
-function PreviewFrame({ home }: { home: string }) {
+function PreviewFrame({ home, viewport }: { home: string; viewport: "desktop" | "mobile" }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const origin = new URL(home).origin;
   const [navigation, setNavigation] = useState({ url: home, back: false, forward: false, available: true });
@@ -358,18 +426,27 @@ function PreviewFrame({ home }: { home: string }) {
   }
 
   return <>
-    <form className="runtime-navigation" onSubmit={open}>
-      <button type="button" aria-label="Back" disabled={!navigation.back} onClick={() => command("back")}><ArrowLeft /></button>
-      <button type="button" aria-label="Forward" disabled={!navigation.forward} onClick={() => command("forward")}><ArrowRight /></button>
-      <button type="button" aria-label="Refresh" onClick={() => command("refresh")}><RotateCw /></button>
-      <input aria-label="Address" spellCheck={false} value={draft ?? navigation.url} onChange={(event) => setDraft(event.target.value)} />
-      <button type="submit">Go</button>
-      <a aria-label="Open in new tab" title="Open in new tab" href={navigation.url} target="_blank" rel="noreferrer"><ExternalLink /></a>
+    <form className="runtime-navigation studio-browser-nav-bar" onSubmit={open}>
+      <div className="studio-browser-nav">
+        <button type="button" className="studio-browser-icon" aria-label="Back" disabled={!navigation.back} onClick={() => command("back")}><ArrowLeft /></button>
+        <button type="button" className="studio-browser-icon" aria-label="Forward" disabled={!navigation.forward} onClick={() => command("forward")}><ArrowRight /></button>
+        <button type="button" className="studio-browser-icon" aria-label="Refresh" onClick={() => command("refresh")}><RotateCw /></button>
+      </div>
+      <div className="studio-url-pill studio-url-pill-input">
+        <Globe className="studio-url-icon" aria-hidden="true" />
+        <input aria-label="Address" spellCheck={false} value={draft ?? navigation.url} onChange={(event) => setDraft(event.target.value)} />
+        <button type="submit" className="studio-url-go">Go</button>
+      </div>
+      <a className="studio-browser-icon studio-browser-ext" aria-label="Open in new tab" title="Open in new tab" href={navigation.url} target="_blank" rel="noreferrer"><ExternalLink /></a>
     </form>
-    {error && <p role="alert" className="runtime-error">{error}</p>}
-    {!navigation.available && <p role="status">The page could not be displayed in the preview. Try opening it in a new tab.</p>}
-    <iframe ref={frame} src={source} title="Application preview" className="runtime-frame"
-      sandbox="allow-scripts allow-same-origin allow-forms" referrerPolicy="no-referrer" />
+    {error && <p role="alert" className="runtime-error studio-browser-alert">{error}</p>}
+    {!navigation.available && <p role="status" className="studio-browser-alert">The page could not be displayed in the preview. Try opening it in a new tab.</p>}
+    <div className={`runtime-stage studio-browser-stage${viewport === "mobile" ? " runtime-stage-mobile" : ""}`}>
+      <div className={viewport === "mobile" ? "studio-phone-bezel" : "studio-frame-fill"}>
+        <iframe ref={frame} src={source} title="Application preview" className={`runtime-frame${viewport === "mobile" ? " runtime-frame-mobile" : ""}`}
+          sandbox="allow-scripts allow-same-origin allow-forms" referrerPolicy="no-referrer" />
+      </div>
+    </div>
   </>;
 }
 
@@ -380,6 +457,7 @@ export function RepositoryRuntime({
   workspaceMode,
   mainCommit,
   runtimeReset,
+  onPreviewReady,
 }: {
   id: string;
   view: "Browser" | "Terminal" | null;
@@ -387,12 +465,14 @@ export function RepositoryRuntime({
   workspaceMode: "deliverables" | "webapp" | null;
   mainCommit: string;
   runtimeReset: () => void;
+  onPreviewReady?: (ready: boolean) => void;
 }) {
   const [runtime, setRuntime] = useState<WorkspaceRuntime>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
   const [port, setPort] = useState("");
   const [selectedPort, setSelectedPort] = useState<number>();
+  const [webappViewport, setWebappViewport] = useState<"desktop" | "mobile">("desktop");
   const [deliverablesState, setDeliverablesState] = useState<{
     commit: string;
     data?: DeliverablePreviewList;
@@ -406,7 +486,7 @@ export function RepositoryRuntime({
   const active = view !== null;
   const isDeliverablesMode = workspaceMode === "deliverables";
   const needDockerStatus = active && (view === "Terminal" || !isDeliverablesMode);
-  const shouldLoadDeliverables = active && view === "Browser" && (isDeliverablesMode || (runtime !== undefined && !runtime.enabled));
+  const shouldLoadDeliverables = (active && view === "Browser" && (isDeliverablesMode || (runtime !== undefined && !runtime.enabled))) || isDeliverablesMode;
 
   useEffect(() => {
     if (!needDockerStatus) return;
@@ -495,14 +575,22 @@ export function RepositoryRuntime({
   const outOfDate = runtime?.revision && runtime.revision !== runtime.availableRevision;
   const deliverables = deliverablesState?.data;
   const deliverablesLoading = shouldLoadDeliverables && deliverablesState?.commit !== mainCommit;
+  const hasDeliverablePreview = Boolean(
+    deliverables?.files.some((file) => file.kind === "html" || file.kind === "markdown"),
+  );
+
+  useEffect(() => {
+    onPreviewReady?.(hasDeliverablePreview || Boolean(running && selected));
+  }, [hasDeliverablePreview, onPreviewReady, running, selected]);
 
   const useStaticDeliverablesBrowser =
-    view === "Browser" && (isDeliverablesMode || (runtime !== undefined && !runtime.enabled && Boolean(deliverables?.entryPath)));
+    isDeliverablesMode || (runtime !== undefined && !runtime.enabled && Boolean(deliverables?.entryPath));
 
   return <>
     {useStaticDeliverablesBrowser && (
       <DeliverablesPreview
         id={id}
+        hidden={view !== "Browser"}
         deliverables={deliverables}
         liveUpdatedRevision={liveUpdatedRevision}
         error={deliverablesState?.error ?? ""}
@@ -516,24 +604,41 @@ export function RepositoryRuntime({
         : <p role="status">{runtime ? "Start Chorus with Docker Compose to use Browser and Terminal." : "Checking workspace…"}</p>}
     </div>}
     {runtime?.enabled && <>
-      <section hidden={view !== "Browser" || useStaticDeliverablesBrowser} className="runtime-pane" aria-label="Browser workspace">
-        <div className="runtime-toolbar">
-          <button type="button" disabled={Boolean(pending) || initializing || running} onClick={() => void perform("run")}><Play />Run</button>
-          {(initializing || running) && <button type="button" disabled={Boolean(pending)} onClick={() => void perform("stop")}><Square />Stop</button>}
-          <span role="status">{initializing ? "Starting" : running ? "Running" : runtime.state === "failed" ? "Failed" : "Stopped"}</span>
-          {source && <code title={source}>{source.slice(0, 12)}</code>}
-          {runtime.revision && <button type="button" disabled={Boolean(pending)} onClick={() => {
-            if (window.confirm("Reset the workspace? This stops its apps and shell and discards temporary changes.")) void perform("reset");
-          }}>{outOfDate ? "Load latest commit" : "Reset workspace"}</button>}
+      <section hidden={view !== "Browser" || useStaticDeliverablesBrowser} className="runtime-pane studio-browser-pane" aria-label="Browser workspace">
+        <div className="studio-browser-bar">
+          <div className="studio-browser-nav">
+            <span className={`studio-live-dot${running ? " ready" : initializing ? " pending" : ""}`} aria-hidden="true" />
+            <button type="button" className="studio-browser-pill" disabled={Boolean(pending) || initializing || running} onClick={() => void perform("run")}><Play />Run</button>
+            {(initializing || running) && <button type="button" className="studio-browser-pill" disabled={Boolean(pending)} onClick={() => void perform("stop")}><Square />Stop</button>}
+            <span className="studio-runtime-state" role="status">{initializing ? "Starting" : running ? "Running" : runtime.state === "failed" ? "Failed" : "Stopped"}</span>
+            {source && <code className="studio-commit-chip" title={source}>{source.slice(0, 7)}</code>}
+          </div>
+
+          <div className="studio-browser-tools">
+            {runtime.forwards.length > 1 && <label className="studio-port-select">
+              <span>Port</span>
+              <select aria-label="Forwarded port" value={selected?.port} onChange={(event) => setSelectedPort(Number(event.target.value))}>
+                {runtime.forwards.map((route) => <option key={route.port} value={route.port}>{route.port}</option>)}
+              </select>
+            </label>}
+            <div role="group" aria-label="Preview viewport" className="studio-viewport-toggle">
+              <button type="button" aria-pressed={webappViewport === "desktop"} onClick={() => setWebappViewport("desktop")}>
+                <Monitor aria-hidden="true" />
+                <span>Desktop</span>
+              </button>
+              <button type="button" aria-pressed={webappViewport === "mobile"} onClick={() => setWebappViewport("mobile")}>
+                <Smartphone aria-hidden="true" />
+                <span>Mobile</span>
+              </button>
+            </div>
+            {runtime.revision && <button type="button" className="studio-browser-pill" disabled={Boolean(pending)} onClick={() => {
+              if (window.confirm("Reset the workspace? This stops its apps and shell and discards temporary changes.")) void perform("reset");
+            }}>{outOfDate ? "Load latest commit" : "Reset workspace"}</button>}
+          </div>
         </div>
-        {(error || runtime.error) && <p role="alert" className="runtime-error">{error || runtime.error}</p>}
-        {runtime.forwards.length > 1 && <label className="runtime-select">Forwarded port
-          <select value={selected?.port} onChange={(event) => setSelectedPort(Number(event.target.value))}>
-            {runtime.forwards.map((route) => <option key={route.port} value={route.port}>{route.port}</option>)}
-          </select>
-        </label>}
-        {selected ? <PreviewFrame key={selected.url} home={selected.url} />
-          : <div className="runtime-placeholder">Run the repository or forward a server port from Terminal.</div>}
+        {(error || runtime.error) && <p role="alert" className="runtime-error studio-browser-alert">{error || runtime.error}</p>}
+        {selected ? <PreviewFrame key={selected.url} home={selected.url} viewport={webappViewport} />
+          : <div className="runtime-placeholder studio-browser-empty">Run the repository or forward a server port from Terminal.</div>}
         {(runtime.logs.frontend || runtime.logs.backend) && <details className="runtime-logs" open={runtime.state === "failed" || undefined}>
           <summary>Service logs</summary>
           {(["backend", "frontend"] as const).map((service) => runtime.logs[service] && <div key={service}>

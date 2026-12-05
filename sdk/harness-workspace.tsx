@@ -279,15 +279,18 @@ function agentInitials(name: string) {
   return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? "")).toUpperCase();
 }
 
-/** An agent's mark in lists and posts: initials on its voice colour, or its portrait in other hosts. */
-export function AgentAvatar({ agent, agents, size = 24 }: { agent: Persona; agents: Persona[]; size?: number }) {
+/** An agent's mark in lists and posts: refined ringed initials badge, or its portrait in other hosts. */
+export function AgentAvatar({ agent, agents, size = 24, working = false }: { agent: Persona; agents: Persona[]; size?: number; working?: boolean }) {
   const style = useContext(AvatarStyleContext);
   if (style === "portrait") return <Portrait agent={agent} />;
   const voice = voiceOf(agents, agent.id);
-  return <span className={styles.avatar} aria-hidden="true" style={{
-    width: size, height: size, fontSize: Math.max(9, Math.round(size * 0.4)),
-    background: voice ? `var(--voice-${voice})` : undefined,
-  }}>{agentInitials(agent.name)}</span>;
+  const avatarStyle = {
+    width: size,
+    height: size,
+    fontSize: Math.max(9, Math.round(size * 0.38)),
+    ...(voice ? { "--avatar-ring": `var(--voice-${voice})` } : {}),
+  } as CSSProperties;
+  return <span className={styles.avatar} data-working={working ? "true" : undefined} aria-hidden="true" style={avatarStyle}>{agentInitials(agent.name)}</span>;
 }
 
 export function Portrait({ agent }: { agent: Persona }) {
@@ -1897,7 +1900,7 @@ function ParticipantsRoster({ snapshot, select }: { snapshot: HarnessSnapshot; s
         const showReason = worker.reason && (needsAttention || status.tone === "waiting" || (council && worker.state === "idle"));
         const progressStop = worker.planningStop ?? worker.buildStop;
         return <li key={agent.id}><button type="button" className={styles.participantRow} onClick={() => select(agent.id)}>
-          <span aria-hidden="true"><AgentAvatar agent={agent} agents={snapshot.agents} size={28} /></span>
+          <span aria-hidden="true"><AgentAvatar agent={agent} agents={snapshot.agents} size={28} working={status.tone === "active"} /></span>
           <span className={styles.participantBody}>
             <span className={styles.participantHeading}><strong>{agent.name}</strong><AgentStatus state={status} /></span>
             {lane && <span className={styles.participantActivity}><small>Lane · </small>{lane}</span>}

@@ -95,6 +95,7 @@ export class HarnessClient {
   async createExperiment(config: Pick<ExperimentConfig, "problemId" | "model"> & {
     participantIds?: string[];
     judgeModel?: string | null;
+    reasoningEffort?: ExperimentConfig["reasoningEffort"];
     customStatement?: string;
     teamGenerationId?: string;
     publicChecks?: string;
@@ -104,7 +105,12 @@ export class HarnessClient {
     maxCallsPerAgent?: number;
     maxTotalCalls?: number;
   }): Promise<HarnessSnapshot> {
-    return parse(await this.request("/experiments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) }), "HarnessSnapshot");
+    return parse(await this.request("/experiments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(config),
+      ...(config.autoGenerateTeam ? { signal: AbortSignal.timeout(200_000) } : {}),
+    }), "HarnessSnapshot");
   }
   async generateTeam(config: Omit<H["teamGenerationRequest"], "customStatement"> & { customStatement?: string }, signal: AbortSignal): Promise<TeamGeneration> {
     return parse(await this.request("/experiments/teams", {
