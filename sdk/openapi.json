@@ -2778,6 +2778,85 @@
         }
       }
     },
+    "/api/v2/sessions/{sid}/board": {
+      "post": {
+        "summary": "Post Board",
+        "operationId": "post_board_api_v2_sessions__sid__board_post",
+        "parameters": [
+          {
+            "name": "sid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HumanBoardPost"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardPostResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/sessions/{sid}/records": {
       "get": {
         "summary": "Records",
@@ -2858,6 +2937,26 @@
                 }
               ],
               "title": "Agent"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "general",
+                    "build"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
             }
           }
         ],
@@ -3508,6 +3607,31 @@
           "size"
         ],
         "title": "ArtifactCheck"
+      },
+      "BoardPostResponse": {
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/Record"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/HarnessSnapshot"
+          },
+          "wokenAgentIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Wokenagentids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record",
+          "snapshot",
+          "wokenAgentIds"
+        ],
+        "title": "BoardPostResponse"
       },
       "BuildApplicationCheck": {
         "properties": {
@@ -5404,6 +5528,32 @@
             "type": "boolean",
             "title": "Autogenerateteam",
             "default": false
+          },
+          "maxCallsPerAgent": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 500.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxcallsperagent"
+          },
+          "maxTotalCalls": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxtotalcalls"
           }
         },
         "additionalProperties": false,
@@ -5668,6 +5818,30 @@
               }
             ],
             "title": "Entrypath"
+          },
+          "councilMaxCallsPerAgent": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Councilmaxcallsperagent"
+          },
+          "councilMaxTotalCalls": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Councilmaxtotalcalls"
           }
         },
         "additionalProperties": false,
@@ -6721,6 +6895,31 @@
           "updatedAt"
         ],
         "title": "HarnessSnapshot"
+      },
+      "HumanBoardPost": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "general",
+              "build"
+            ],
+            "title": "Channel",
+            "default": "general"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "HumanBoardPost"
       },
       "Journal": {
         "properties": {
@@ -7937,6 +8136,30 @@
               }
             ],
             "title": "Entrypath"
+          },
+          "councilMaxCallsPerAgent": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Councilmaxcallsperagent"
+          },
+          "councilMaxTotalCalls": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Councilmaxtotalcalls"
           }
         },
         "additionalProperties": false,

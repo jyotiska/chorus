@@ -9,8 +9,8 @@ from fastapi.responses import Response, StreamingResponse
 from chorus.harness import deepswe, public_checks
 from chorus.harness.campaign import checked_profile
 from chorus.harness.models import (
-    CampaignSummary, DeepSWECatalog, DeepSWECatalogEntry, DeepSWECampaign, DeepSWECampaignRequest, DeepSWEComparison, DeepSWERequest, ExperimentCatalog, ExperimentConfig, ExperimentTasks, ExperimentUsageReport, HarnessCatalog, HarnessCommand, HarnessConfig,
-    HarnessSnapshot, ModelInfo, Record, RecordPage, RepositoryCommitDiff, RepositoryFile, RepositoryTree, TeamGeneration,
+    BoardChannel, BoardPostResponse, CampaignSummary, DeepSWECatalog, DeepSWECatalogEntry, DeepSWECampaign, DeepSWECampaignRequest, DeepSWEComparison, DeepSWERequest, ExperimentCatalog, ExperimentConfig, ExperimentTasks, ExperimentUsageReport, HarnessCatalog, HarnessCommand, HarnessConfig,
+    HarnessSnapshot, HumanBoardPost, ModelInfo, Record, RecordPage, RepositoryCommitDiff, RepositoryFile, RepositoryTree, TeamGeneration,
     TeamGenerationRequest, TerminalTicket, UsageReport, WorkspaceAction, WorkspaceRuntime,
 )
 from chorus.harness.accounting import usage_report
@@ -249,6 +249,11 @@ async def command(request: Request, sid: str, command: HarnessCommand):
     return service(request).command(sid, command)
 
 
+@router.post("/sessions/{sid}/board", response_model=BoardPostResponse, status_code=201)
+async def post_board(request: Request, sid: str, post: HumanBoardPost):
+    return await service(request).experiments.post_human_board(sid, post)
+
+
 PRIVATE_DURING_EXPERIMENT = {"summary", "conversation", "tool", "request", "output"}
 
 
@@ -257,12 +262,12 @@ def visible(state, kind):
 
 
 @router.get("/sessions/{sid}/records", response_model=RecordPage)
-async def records(request: Request, sid: str, kind: Literal["board", "summary", "change", "conversation", "call", "version", "activity", "diagnostic", "assessment", "tool", "request", "output", "vote", "plan_completion", "commit", "pr", "process", "public_check"], after: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100), agent: str | None = None):
+async def records(request: Request, sid: str, kind: Literal["board", "summary", "change", "conversation", "call", "version", "activity", "diagnostic", "assessment", "tool", "request", "output", "vote", "plan_completion", "commit", "pr", "process", "public_check"], after: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100), agent: str | None = None, channel: BoardChannel | None = None):
     repo = service(request).repo
     state = repo.get(sid)
     if not visible(state, kind):
         return RecordPage(records=[], cursor=after, highWater=state.sequence, hasMore=False)
-    return repo.page(sid, kind, after, limit, agent)
+    return repo.page(sid, kind, after, limit, agent, channel=channel if kind == "board" else None)
 
 
 @router.get("/sessions/{sid}/records/{record_id}", response_model=Record)

@@ -285,6 +285,31 @@
       "title": "ArtifactCheck",
       "type": "object"
     },
+    "BoardPostResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "$ref": "#/$defs/Record"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/HarnessSnapshot"
+        },
+        "wokenAgentIds": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Wokenagentids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "record",
+        "snapshot",
+        "wokenAgentIds"
+      ],
+      "title": "BoardPostResponse",
+      "type": "object"
+    },
     "BuildApplicationCheck": {
       "additionalProperties": false,
       "properties": {
@@ -2017,6 +2042,34 @@
           "default": false,
           "title": "Autogenerateteam",
           "type": "boolean"
+        },
+        "maxCallsPerAgent": {
+          "anyOf": [
+            {
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxcallsperagent"
+        },
+        "maxTotalCalls": {
+          "anyOf": [
+            {
+              "maximum": 2000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxtotalcalls"
         }
       },
       "required": [
@@ -2298,6 +2351,32 @@
           ],
           "default": null,
           "title": "Entrypath"
+        },
+        "councilMaxCallsPerAgent": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Councilmaxcallsperagent"
+        },
+        "councilMaxTotalCalls": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Councilmaxtotalcalls"
         }
       },
       "required": [
@@ -3104,6 +3183,12 @@
         },
         "terminalTicket": {
           "$ref": "#/$defs/TerminalTicket"
+        },
+        "boardPost": {
+          "$ref": "#/$defs/HumanBoardPost"
+        },
+        "boardPostResponse": {
+          "$ref": "#/$defs/BoardPostResponse"
         }
       },
       "required": [
@@ -3128,7 +3213,9 @@
         "experimentTasks",
         "workspaceRuntime",
         "workspaceAction",
-        "terminalTicket"
+        "terminalTicket",
+        "boardPost",
+        "boardPostResponse"
       ],
       "title": "HarnessContracts",
       "type": "object"
@@ -3338,6 +3425,32 @@
         "updatedAt"
       ],
       "title": "HarnessSnapshot",
+      "type": "object"
+    },
+    "HumanBoardPost": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "channel": {
+          "default": "general",
+          "enum": [
+            "general",
+            "build"
+          ],
+          "title": "Channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "channel"
+      ],
+      "title": "HumanBoardPost",
       "type": "object"
     },
     "Journal": {
@@ -4515,6 +4628,32 @@
           ],
           "default": null,
           "title": "Entrypath"
+        },
+        "councilMaxCallsPerAgent": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Councilmaxcallsperagent"
+        },
+        "councilMaxTotalCalls": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Councilmaxtotalcalls"
         }
       },
       "required": [

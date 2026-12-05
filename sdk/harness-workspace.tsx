@@ -1,7 +1,7 @@
 "use client";
 
 // Shared product UI. Source: chorus/sdk; generated into both applications.
-import { Children, createContext, useContext, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Children, createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import type { Heading, List, ListItem, PhrasingContent, Root, RootContent } from "mdast";
@@ -10,7 +10,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { HarnessClient, HarnessError } from "./harness-client";
-import type { ExperimentTasks, HarnessAction, HarnessCatalog, HarnessSnapshot, HarnessRecord, HarnessUsage, Persona, RepositoryCommitDiff, RepositoryFile, RepositoryTree, Usage } from "./harness-client";
+import type { BoardChannel, ExperimentTasks, HarnessAction, HarnessCatalog, HarnessSnapshot, HarnessRecord, HarnessUsage, Persona, RepositoryCommitDiff, RepositoryFile, RepositoryTree, Usage } from "./harness-client";
 import { ChorusClient } from "./client";
 import type { Snapshot as LegacySnapshot } from "./client";
 import { RepositoryFileViewer } from "./repository-viewer";
@@ -643,45 +643,638 @@ function PostToolCalls({ snapshot, record, since }: { snapshot: HarnessSnapshot;
 // Lets a host open its canvas view without coupling the board to its layout.
 export const OpenCanvasContext = createContext<((opener: HTMLButtonElement) => void) | null>(null);
 
-function Board({ snapshot, select, followPosts }: { followPosts?: boolean; snapshot: HarnessSnapshot; select: (id: string) => void }) {
+type BoardChannelFilter = "all" | BoardChannel;
+
+function recordChannel(record: HarnessRecord): BoardChannel {
+  return record.data.channel === "build" ? "build" : "general";
+}
+
+function preferredMentionToken(agent: Persona, agents: Persona[]): string {
+  const first = agent.name.trim().split(/\s+/)[0] ?? "";
+  if (first.length >= 2 && first.toLowerCase() !== "all" && /^[A-Za-z][A-Za-z0-9-]*$/.test(first)) {
+    const matches = agents.filter((item) => (item.name.trim().split(/\s+/)[0] ?? "").toLowerCase() === first.toLowerCase());
+    if (matches.length === 1 && !agent.name.includes("-")) return first;
+  }
+  return agent.id;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function workerLane(snapshot: HarnessSnapshot, agent: Persona): string | undefined {
+  const worker = snapshot.workers.find((item) => item.agentId === agent.id);
+  return worker?.ownershipLane || ("ownershipLane" in agent ? agent.ownershipLane : undefined) || undefined;
+}
+
+type MentionOption =
+  | { kind: "all"; token: "all"; label: "@all"; subtitle: string }
+  | { kind: "agent"; token: string; agent: Persona; lane?: string };
+
+function CouncilBoardComposer({
+  snapshot,
+  onSnapshot,
+  onPosted,
+  activeFilter,
+}: {
+  snapshot: HarnessSnapshot;
+  onSnapshot?: (next: HarnessSnapshot) => void;
+  onPosted: (channel: BoardChannel) => void;
+  activeFilter: BoardChannelFilter;
+}) {
+  const [draft, setDraft] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const [channel, setChannel] = useState<BoardChannel>("general");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingSelection = useRef<number | null>(null);
+  const listboxId = useId();
+
+  const ended = !["ready", "running", "idle", "paused"].includes(snapshot.status);
+  const statusTone =
+    snapshot.status === "running" ? "live"
+      : snapshot.status === "idle" ? "ok"
+        : snapshot.status === "paused" ? "warn"
+          : "idle";
+  const statusHint =
+    snapshot.status === "running"
+      ? "Council is building — message to steer live"
+      : snapshot.status === "idle"
+        ? "Council is idle — message to wake agents"
+        : snapshot.status === "paused"
+          ? "Council is paused — message to wake agents and start a fresh epoch"
+          : snapshot.status === "ready"
+            ? "Council is ready — message to start and steer agents"
+            : "This council session has ended";
+
+  const mentionMatch = useMemo(() => {
+    if (menuDismissed || ended) return null;
+    const before = draft.slice(0, cursor);
+    const match = /(?:^|[\s(])@([^\s@]*)$/.exec(before);
+    if (!match) return null;
+    const query = match[1];
+    const start = cursor - query.length - 1;
+    return { query, start, end: cursor };
+  }, [draft, cursor, menuDismissed, ended]);
+
+  const options = useMemo<MentionOption[]>(() => {
+    if (!mentionMatch) return [];
+    const q = mentionMatch.query.toLowerCase();
+    const list: MentionOption[] = [];
+    if (!q || "all".startsWith(q) || "wake entire council".includes(q)) {
+      list.push({ kind: "all", token: "all", label: "@all", subtitle: "Wake entire council" });
+    }
+    for (const agent of snapshot.agents) {
+      const lane = workerLane(snapshot, agent);
+      const haystack = `${agent.id} ${agent.name} ${agent.role} ${lane ?? ""}`.toLowerCase();
+      if (!q || haystack.includes(q)) {
+        list.push({ kind: "agent", token: preferredMentionToken(agent, snapshot.agents), agent, lane });
+      }
+    }
+    return list;
+  }, [mentionMatch, snapshot]);
+
+  const clampedIndex = options.length ? Math.min(activeIndex, options.length - 1) : 0;
+
+  useLayoutEffect(() => {
+    const pos = pendingSelection.current;
+    if (pos === null) return;
+    pendingSelection.current = null;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+  }, [draft]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(180, Math.max(44, el.scrollHeight))}px`;
+  }, [draft]);
+
+  function applyMention(option: MentionOption) {
+    const el = textareaRef.current;
+    const tag = `@${option.token} `;
+    if (mentionMatch) {
+      const next = draft.slice(0, mentionMatch.start) + tag + draft.slice(mentionMatch.end);
+      const nextPos = mentionMatch.start + tag.length;
+      pendingSelection.current = nextPos;
+      setDraft(next);
+      setCursor(nextPos);
+      setMenuDismissed(false);
+      setActiveIndex(0);
+      return;
+    }
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const needsSpace = start > 0 && !/\s$/.test(draft.slice(0, start));
+    const inserted = (needsSpace ? " " : "") + tag;
+    const next = draft.slice(0, start) + inserted + draft.slice(end);
+    const nextPos = start + inserted.length;
+    pendingSelection.current = nextPos;
+    setDraft(next);
+    setCursor(nextPos);
+    setMenuDismissed(false);
+  }
+
+  async function submit() {
+    const trimmed = draft.trim();
+    if (!trimmed || submitting || ended) return;
+    setSubmitting(true);
+    setError("");
+    const targetChannel: BoardChannel = activeFilter === "build" ? "build" : channel;
+    try {
+      const response = await client.postBoard(snapshot.id, { text: trimmed, channel: targetChannel });
+      setDraft("");
+      setCursor(0);
+      setMenuDismissed(false);
+      onSnapshot?.(response.snapshot);
+      onPosted(targetChannel);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not post Board message.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const showPopover = !ended && !!mentionMatch && options.length > 0;
+  const effectiveChannel: BoardChannel = activeFilter === "build" ? "build" : channel;
+
+  return (
+    <form
+      className={styles.boardComposer}
+      aria-label="Steer the council"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <div className={styles.composerStatusRow}>
+        <span className={styles.composerStatus} data-tone={statusTone} role="status">
+          <i className={styles.composerDot} aria-hidden="true" />
+          {statusHint}
+        </span>
+        <div className={styles.composerChannelGroup} role="group" aria-label="Post channel">
+          {(["general", "build"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              className={styles.composerChannelBtn}
+              aria-pressed={effectiveChannel === item}
+              disabled={ended || submitting || activeFilter === "build"}
+              onClick={() => setChannel(item)}
+            >
+              #{item}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {!ended && (
+        <div className={styles.quickTags} role="group" aria-label="Quick mention tags">
+          <button
+            type="button"
+            className={`${styles.quickTag} ${styles.quickTagAll}`}
+            title="Wake entire council"
+            onClick={() => applyMention({ kind: "all", token: "all", label: "@all", subtitle: "Wake entire council" })}
+          >
+            @all
+          </button>
+          {snapshot.agents.map((agent) => {
+            const token = preferredMentionToken(agent, snapshot.agents);
+            const lane = workerLane(snapshot, agent);
+            return (
+              <button
+                key={agent.id}
+                type="button"
+                className={styles.quickTag}
+                style={voiceStyle(snapshot, agent.id)}
+                title={`${agent.name}${agent.role ? ` — ${agent.role}` : ""}${lane ? ` · ${lane}` : ""}`}
+                onClick={() => applyMention({ kind: "agent", token, agent, lane })}
+              >
+                @{token}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {error && <p role="alert" className={styles.composerError}>{error}</p>}
+
+      <div className={styles.composerInputWrap}>
+        {showPopover && (
+          <div id={listboxId} className={styles.mentionPopover} role="listbox" aria-label="Mention suggestions">
+            {options.map((option, index) => {
+              const selected = index === clampedIndex;
+              if (option.kind === "all") {
+                return (
+                  <button
+                    key="all"
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`${styles.mentionOption} ${selected ? styles.mentionOptionActive : ""}`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      applyMention(option);
+                    }}
+                    onMouseEnter={() => setActiveIndex(index)}
+                  >
+                    <span className={`${styles.avatar} ${styles.mentionAllAvatar}`} aria-hidden="true">@</span>
+                    <span className={styles.mentionOptionText}>
+                      <strong>@all</strong>
+                      <small>{option.subtitle}</small>
+                    </span>
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={option.agent.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`${styles.mentionOption} ${selected ? styles.mentionOptionActive : ""}`}
+                  style={voiceStyle(snapshot, option.agent.id)}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    applyMention(option);
+                  }}
+                  onMouseEnter={() => setActiveIndex(index)}
+                >
+                  <AgentAvatar agent={option.agent} agents={snapshot.agents} size={24} />
+                  <span className={styles.mentionOptionText}>
+                    <span className={styles.mentionOptionHead}>
+                      <strong>{option.agent.name}</strong>
+                      {option.agent.role && option.agent.role !== option.agent.name && <span className={styles.mentionOptionRole}>{option.agent.role}</span>}
+                    </span>
+                    {option.lane && <small className={styles.mentionOptionLane}>{option.lane}</small>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <textarea
+          ref={textareaRef}
+          className={styles.composerTextarea}
+          aria-label="Message the council"
+          aria-controls={showPopover ? listboxId : undefined}
+          aria-autocomplete="list"
+          rows={1}
+          maxLength={2000}
+          disabled={ended || submitting}
+          value={draft}
+          placeholder={
+            ended
+              ? "Council session ended."
+              : "Steer the council… type @ to mention an agent or @all (untagged wakes everyone)"
+          }
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setCursor(event.target.selectionStart ?? event.target.value.length);
+            setMenuDismissed(false);
+            setActiveIndex(0);
+            if (error) setError("");
+          }}
+          onClick={(event) => {
+            setCursor(event.currentTarget.selectionStart ?? draft.length);
+            setMenuDismissed(false);
+          }}
+          onKeyUp={(event) => {
+            if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)) {
+              setCursor(event.currentTarget.selectionStart ?? draft.length);
+            }
+          }}
+          onKeyDown={(event) => {
+            if (showPopover) {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setActiveIndex((idx) => (idx + 1) % options.length);
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setActiveIndex((idx) => (idx - 1 + options.length) % options.length);
+                return;
+              }
+              if ((event.key === "Enter" || event.key === "Tab") && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+                event.preventDefault();
+                applyMention(options[clampedIndex]);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setMenuDismissed(true);
+                return;
+              }
+            }
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+        />
+        <div className={styles.composerFooter}>
+          <small className={styles.composerHint}>
+            <kbd>⌘</kbd><kbd>↵</kbd> / <kbd>Ctrl</kbd><kbd>↵</kbd> to send · untagged posts wake <code>@all</code>
+          </small>
+          <button
+            type="submit"
+            className={styles.composerSend}
+            disabled={ended || submitting || !draft.trim()}
+          >
+            {submitting ? "Sending…" : "Send"}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function Board({ snapshot, select, followPosts, onSnapshot }: { followPosts?: boolean; snapshot: HarnessSnapshot; select: (id: string) => void; onSnapshot?: (next: HarnessSnapshot) => void }) {
   const { records, error } = useRecords(snapshot, "board");
   const openCanvas = useContext(OpenCanvasContext);
-  const toolsVisible = !!snapshot.experiment && !snapshot.experiment.deepswe && ["completed", "killed"].includes(snapshot.status);
+  const council = isCouncilSession(snapshot);
+  const toolsVisible = !!snapshot.experiment && !snapshot.experiment.deepswe && ["completed", "killed", "idle"].includes(snapshot.status);
   const feed = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<number | null>(null);
+  const [channelFilter, setChannelFilter] = useState<BoardChannelFilter>("all");
   const newest = [...records].sort((a, b) => b.sequence - a.sequence);
-  const visible = anchor === null ? newest : newest.filter(record => record.sequence <= anchor);
-  const waiting = newest.length - visible.length;
+  const generalCount = council ? newest.filter((record) => recordChannel(record) === "general").length : 0;
+  const buildCount = council ? newest.filter((record) => recordChannel(record) === "build").length : 0;
+  const channelRecords = council && channelFilter !== "all"
+    ? newest.filter((record) => recordChannel(record) === channelFilter)
+    : newest;
+  const visible = anchor === null ? channelRecords : channelRecords.filter((record) => record.sequence <= anchor);
+  const waiting = channelRecords.length - visible.length;
+
+  const councilMentionLookup = useMemo(() => {
+    if (!council) return null;
+    const map = new Map<string, Persona>();
+    const aliases: string[] = [];
+    const register = (alias: string, agent: Persona) => {
+      const key = alias.trim().replace(/\s+/g, " ").toLowerCase();
+      if (!key || key === "all") return;
+      if (!map.has(key)) {
+        map.set(key, agent);
+        aliases.push(key);
+      }
+    };
+    for (const agent of snapshot.agents) {
+      register(agent.id, agent);
+      register(agent.name, agent);
+      const first = agent.name.trim().split(/\s+/)[0];
+      if (first && first.length >= 2) register(first, agent);
+    }
+    aliases.sort((a, b) => b.length - a.length);
+    const pattern = new RegExp(
+      `(?<![\\w@])(@(?:all${aliases.length ? "|" + aliases.map((alias) => escapeRegExp(alias).replace(/\\ /g, "\\s+")).join("|") : ""}))(?![A-Za-z0-9_-])`,
+      "gi",
+    );
+    return { map, pattern };
+  }, [council, snapshot.agents]);
+
   function mentions(content: string): ReactNode[] {
+    if (council && councilMentionLookup) {
+      const parts: ReactNode[] = [];
+      let lastIndex = 0;
+      const pattern = new RegExp(councilMentionLookup.pattern.source, councilMentionLookup.pattern.flags);
+      let match: RegExpExecArray | null;
+      let key = 0;
+      while ((match = pattern.exec(content)) !== null) {
+        if (match.index > lastIndex) parts.push(content.slice(lastIndex, match.index));
+        const token = match[1];
+        const normalized = token.slice(1).replace(/\s+/g, " ").toLowerCase();
+        if (normalized === "all") {
+          parts.push(<span className={`${styles.mention} ${styles.mentionAll}`} key={key++}>{token}</span>);
+        } else {
+          const agent = councilMentionLookup.map.get(normalized);
+          parts.push(
+            agent
+              ? <button type="button" className={styles.mention} style={voiceStyle(snapshot, agent.id)} key={key++} onClick={() => select(agent.id)}>{token}</button>
+              : token,
+          );
+        }
+        lastIndex = match.index + token.length;
+      }
+      if (lastIndex < content.length) parts.push(content.slice(lastIndex));
+      return parts;
+    }
     return content.split(snapshot.experiment ? /(@[A-Za-z][A-Za-z0-9-]*)/g : /(@[A-Za-z]+)/g).map((part, index) => {
       const agent = part.startsWith("@") ? snapshot.agents.find((a) => (snapshot.experiment ? a.id : a.name) === part.slice(1)) : undefined;
-      return agent ? <button className={styles.mention} style={voiceStyle(snapshot, agent.id)} key={index} onClick={() => select(agent.id)}>{part}</button> : part;
+      return agent ? <button type="button" className={styles.mention} style={voiceStyle(snapshot, agent.id)} key={index} onClick={() => select(agent.id)}>{part}</button> : part;
     });
   }
-  return <section className={followPosts ? `${styles.panel} ${styles.compactBoard}` : styles.panel} aria-labelledby="board-heading"><div className={styles.panelHeading}><h2 id="board-heading">Message board</h2><small>{snapshot.boardCount} posts{!followPosts && " · one level"}</small></div>{!followPosts && <p className={styles.muted}>One or two sentences per post. Agents can address a peer with @Name.</p>}<RecordError message={error} />
-    {waiting > 0 && <button className={styles.newPosts} onClick={() => { setAnchor(null); feed.current?.scrollTo({ top: 0 }); }}>New posts · {waiting}</button>}
+
+  const channelPills: { id: BoardChannelFilter; label: string; count: number }[] = [
+    { id: "all", label: "All", count: newest.length },
+    { id: "general", label: "#general", count: generalCount },
+    { id: "build", label: "#build", count: buildCount },
+  ];
+
+  return <section className={followPosts ? `${styles.panel} ${styles.compactBoard}` : styles.panel} aria-labelledby="board-heading">
+    <div className={styles.panelHeading}>
+      <h2 id="board-heading">Message board</h2>
+      {council ? (
+        <div className={styles.channelPills} role="group" aria-label="Board channels">
+          {channelPills.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={styles.channelPill}
+              aria-pressed={channelFilter === item.id}
+              onClick={() => {
+                setChannelFilter(item.id);
+                setAnchor(null);
+                feed.current?.scrollTo({ top: 0 });
+              }}
+            >
+              <span>{item.label}</span>
+              <small aria-hidden="true">{item.count}</small>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <small>{snapshot.boardCount} posts{!followPosts && " · one level"}</small>
+      )}
+    </div>
+    {!followPosts && !council && <p className={styles.muted}>One or two sentences per post. Agents can address a peer with @Name.</p>}
+    <RecordError message={error} />
+    {waiting > 0 && <button type="button" className={styles.newPosts} onClick={() => { setAnchor(null); feed.current?.scrollTo({ top: 0 }); }}>New posts · {waiting}</button>}
     <div className={styles.feed} ref={feed} onScroll={followPosts ? (event) => {
       if (event.currentTarget.scrollTop < 4) setAnchor(null);
-      else if (newest.length) setAnchor(current => current ?? newest[0].sequence);
+      else if (channelRecords.length) setAnchor((current) => current ?? channelRecords[0].sequence);
     } : undefined}>{visible.map((record) => {
-      const author = snapshot.agents.find(person => person.id === record.agentId);
+      const isHuman = record.agentId === "human";
+      const isMergeService = record.agentId === "merge-service";
+      const channel = recordChannel(record);
+      const author = !isHuman && !isMergeService ? snapshot.agents.find((person) => person.id === record.agentId) : undefined;
+      const prEvent = isMergeService && record.data.prEvent && typeof record.data.prEvent === "object"
+        ? (record.data.prEvent as { action?: string; prId?: string; authorId?: string; description?: string; commit?: string })
+        : undefined;
+      const prAuthor = prEvent?.authorId ? snapshot.agents.find((person) => person.id === prEvent.authorId) : undefined;
+      const taskRequests = Array.isArray(record.data.taskRequests)
+        ? (record.data.taskRequests as { to?: string; task?: string }[])
+        : [];
+      const mentionedIds = Array.isArray(record.data.mentionedAgentIds)
+        ? (record.data.mentionedAgentIds as string[])
+        : [];
+      const mentionAll = Boolean(record.data.mentionAll);
+
+      if (isMergeService) {
+        const action = prEvent?.action || "updated";
+        const actionLabel =
+          action === "merged" ? "Merged"
+            : action === "opened" ? "PR opened"
+              : action === "reviewed" ? "Reviewed"
+                : action === "abandoned" ? "Abandoned"
+                  : action === "conflict" ? "Conflict"
+                    : action === "stale" ? "Stale"
+                      : action;
+        const head = <div className={followPosts ? styles.postHead : undefined}>
+          <strong className={styles.mergeServiceName}>@merge-service</strong>
+          <span className={styles.channelBadge} data-channel="build">#build</span>
+          <span className={styles.prActionPill} data-action={action}>{actionLabel}</span>
+          {prEvent?.commit && <code className={styles.prCommitChip}>{prEvent.commit.slice(0, 7)}</code>}
+          <small><Timestamp value={record.createdAt} format={followPosts ? "relative" : "seconds"} /></small>
+        </div>;
+        const body = (
+          <div className={styles.prEventBody}>
+            {prEvent ? (
+              <p>
+                {prAuthor
+                  ? <button type="button" className={styles.mention} style={voiceStyle(snapshot, prAuthor.id)} onClick={() => select(prAuthor.id)}>{prAuthor.name}</button>
+                  : <strong>{prEvent.authorId}</strong>}
+                {" · "}
+                {prEvent.description || text(record.data.text)}
+              </p>
+            ) : (
+              <p>{text(record.data.text)}</p>
+            )}
+          </div>
+        );
+        return (
+          <article
+            key={record.id}
+            id={record.id}
+            className={`${followPosts ? `${styles.post} ${styles.harnessPost}` : styles.post} ${styles.mergeServicePost}`}
+            data-author="merge-service"
+            data-channel="build"
+            tabIndex={-1}
+          >
+            {followPosts ? <>
+              <span className={`${styles.avatar} ${styles.mergeServiceAvatar}`} aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="4" cy="3.5" r="1.75" />
+                  <circle cx="4" cy="12.5" r="1.75" />
+                  <circle cx="12" cy="12.5" r="1.75" />
+                  <path d="M4 5.25v5.5M4 5.25c0 3 2 4.25 6.25 5.75" />
+                </svg>
+              </span>
+              <div className={styles.postMain}>{head}{body}</div>
+            </> : <>{head}{body}</>}
+          </article>
+        );
+      }
+
+      if (isHuman) {
+        const targetNames = mentionAll
+          ? ["@all"]
+          : mentionedIds.map((id) => snapshot.agents.find((a) => a.id === id)?.name ?? id);
+        const head = <div className={followPosts ? styles.postHead : undefined}>
+          <strong className={styles.humanName}>You</strong>
+          <span className={styles.humanBadge}>Human</span>
+          {council && (channelFilter === "all" || channel === "build") && (
+            <span className={styles.channelBadge} data-channel={channel}>#{channel}</span>
+          )}
+          <small><Timestamp value={record.createdAt} format={followPosts ? "relative" : "seconds"} /></small>
+        </div>;
+        const body = <>
+          <p className={council ? styles.councilPostBody : undefined}>{mentions(text(record.data.text))}</p>
+          {targetNames.length > 0 && (
+            <div className={styles.humanTargets} aria-label="Directed recipients">
+              <span>Directed to</span>
+              {targetNames.map((target) => <code key={target}>{target}</code>)}
+            </div>
+          )}
+        </>;
+        return (
+          <article
+            key={record.id}
+            id={record.id}
+            className={`${followPosts ? `${styles.post} ${styles.harnessPost}` : styles.post} ${styles.humanPost}`}
+            data-author="human"
+            data-channel={channel}
+            tabIndex={-1}
+          >
+            {followPosts ? <>
+              <span className={`${styles.avatar} ${styles.humanAvatar}`} aria-hidden="true">You</span>
+              <div className={styles.postMain}>{head}{body}</div>
+            </> : <>{head}{body}</>}
+          </article>
+        );
+      }
+
       const head = <div className={followPosts ? styles.postHead : undefined}>
-        <button className={styles.nameLink} onClick={() => select(record.agentId)}>{author?.name || record.agentId}</button>
+        <button type="button" className={styles.nameLink} onClick={() => select(record.agentId)}>{author?.name || record.agentId}</button>
         {followPosts && author?.role && author.role !== author.name && <span className={styles.postRole}>{author.role}</span>}
+        {council && (channel === "build" || channelFilter === "all") && (
+          <span className={styles.channelBadge} data-channel={channel}>#{channel}</span>
+        )}
         <small>{!snapshot.experiment && `Turn ${record.turn} · `}<Timestamp value={record.createdAt} format={followPosts ? "relative" : "seconds"} /></small></div>;
       const body = <>
-        <p>{mentions(text(record.data.text))}</p>
+        <p className={council ? styles.councilPostBody : undefined}>{mentions(text(record.data.text))}</p>
+        {council && taskRequests.length > 0 && (
+          <ul className={styles.taskRequestList} aria-label="Assigned peer tasks">
+            {taskRequests.map((req, index) => {
+              const target = snapshot.agents.find((a) => a.id === req.to);
+              return (
+                <li key={`${req.to ?? "peer"}-${index}`}>
+                  <span className={styles.taskRequestArrow} aria-hidden="true">→</span>
+                  {target
+                    ? <button type="button" className={styles.mention} style={voiceStyle(snapshot, target.id)} onClick={() => select(target.id)}>@{target.name}</button>
+                    : <code>@{req.to}</code>}
+                  <span>{req.task}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
         {followPosts && toolsVisible && <PostToolCalls snapshot={snapshot} record={record}
           since={newest.find((item) => item.agentId === record.agentId && item.sequence < record.sequence)?.sequence ?? 0} />}
-        {openCanvas && <button className={styles.postLink} onClick={event => openCanvas(event.currentTarget)}>{snapshot.experiment ? "Open SPEC.md ↗" : "Open canvas ↗"}</button>}
+        {openCanvas && !council && <button type="button" className={styles.postLink} onClick={(event) => openCanvas(event.currentTarget)}>{snapshot.experiment ? "Open SPEC.md ↗" : "Open canvas ↗"}</button>}
       </>;
-      return <article key={record.id} id={record.id} className={followPosts ? `${styles.post} ${styles.harnessPost}` : styles.post} style={voiceStyle(snapshot, record.agentId)} tabIndex={-1}>
+      return <article key={record.id} id={record.id} className={followPosts ? `${styles.post} ${styles.harnessPost}` : styles.post} style={voiceStyle(snapshot, record.agentId)} data-channel={channel} tabIndex={-1}>
         {followPosts ? <>
           {author ? <AgentAvatar agent={author} agents={snapshot.agents} size={28} /> : <span />}
           <div className={styles.postMain}>{head}{body}</div>
         </> : <>{head}{body}</>}
       </article>;
-    })}{!records.length && <p className={styles.empty}>Contributions will appear here as agents begin.</p>}</div>
+    })}{!channelRecords.length && <p className={styles.empty}>
+      {council && channelFilter === "build"
+        ? "Pull request and build updates from @merge-service will appear here."
+        : council && channelFilter === "general"
+          ? "No #general posts yet. Send a message below to steer the council."
+          : "Contributions will appear here as agents begin."}
+    </p>}</div>
+    {council && (
+      <CouncilBoardComposer
+        snapshot={snapshot}
+        onSnapshot={onSnapshot}
+        activeFilter={channelFilter}
+        onPosted={(postedChannel) => {
+          if (channelFilter !== "all" && channelFilter !== postedChannel) setChannelFilter("all");
+          setAnchor(null);
+          feed.current?.scrollTo({ top: 0 });
+        }}
+      />
+    )}
   </section>;
 }
 
@@ -2036,7 +2629,7 @@ export function LiveSession({ snapshot, receive, mode, leave, presentation }: { 
     metrics: usage && <section className={styles.topMetrics} aria-label="Session totals"><p className={styles.eyebrow}>Participant totals · {snapshot.agents.length} agents</p><Metrics usage={usage.participants} /><div className={styles.costFooter}><span>Judge: {money(usage.judge.reportedCostUSD + usage.judge.estimatedCostUSD)}</span><span>Session: {money(usage.total.reportedCostUSD + usage.total.estimatedCostUSD)}{usage.total.estimatedCostUSD > 0 ? " including estimates" : ""}</span><span>Wall time: {(usage.wallTimeMs / 1000).toFixed(0)} s</span></div></section>,
     scene: presentation?.scene ? presentation.scene({ snapshot, select: setSelected, selected }) : mode === "nanoville" ? <Scene snapshot={snapshot} select={setSelected} /> : null,
     roster: <ParticipantsRoster snapshot={snapshot} select={setSelected} />,
-    board: <Board followPosts={presentation?.followPosts} snapshot={snapshot} select={setSelected} />,
+    board: <Board followPosts={presentation?.followPosts} snapshot={snapshot} select={setSelected} onSnapshot={receive} />,
     canvas: experiment ? <ExperimentSpecView snapshot={snapshot} /> : <BenchmarkCanvas snapshot={snapshot} />,
     changes: null,
     report: <Report snapshot={snapshot} />,

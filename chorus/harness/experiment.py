@@ -24,10 +24,10 @@ from chorus.harness.experiment_team import brief_key, generate_team, validate_en
 from chorus.harness.experiment_tools import EVIDENCE_KINDS, definitions, file_path, tool_schema, workspace_action
 from chorus.harness.judge_inventory import frozen_evidence_inventory
 from chorus.harness.models import (
-    CUSTOM_PROBLEM_ID, CUSTOM_STATEMENT_MAX_BYTES, AppPlanLimits, BuildApplicationCheck, DeepSWERun, DeliverablePlan, ExperimentReport, ExperimentRepository, ExperimentState, FrozenExperiment,
-    GeneratedPersona, HarnessConfig, HarnessSnapshot, JudgeEvidenceRepair, PlanningCompletion, PlanningStop, Problem, Record, TaskGap, TeamGeneration, TodoItem, Worker,
+    CUSTOM_PROBLEM_ID, CUSTOM_STATEMENT_MAX_BYTES, AppPlanLimits, BoardPostResponse, BuildApplicationCheck, DeepSWERun, DeliverablePlan, ExperimentReport, ExperimentRepository, ExperimentState, FrozenExperiment,
+    GeneratedPersona, HarnessConfig, HarnessSnapshot, HumanBoardPost, JudgeEvidenceRepair, PlanningCompletion, PlanningStop, Problem, Record, TaskGap, TeamGeneration, TodoItem, Worker,
 )
-from chorus.harness.tools import board_text, council_board_text
+from chorus.harness.tools import board_text, council_board_text, council_human_board_text
 from chorus.harness.verification import validate
 from chorus.llm.chat_completions import CLOUD_CONTEXT_TOKENS
 from chorus.llm.model_ids import DEEPSEEK_FLASH, GLM_FLASH, JARVISLABS_MODEL_ALIASES
@@ -76,7 +76,7 @@ TIER1_OPTIONAL_DEFAULTS = {
 COUNCIL_OPTIONAL_DEFAULTS = {
     **TIER1_OPTIONAL_DEFAULTS,
     "todo_read": {"scope": "self"},
-    "board_write": {"taskRequests": []},
+    "board_write": {"taskRequests": [], "channel": "general"},
 }
 CATALOG_OWNERSHIP_LANES = {
     "frontend-engineer": ("frontend/ UI components, state, and user flows", "deliverables/ interactive UI and client scripts"),
@@ -136,10 +136,12 @@ def render_council_todos_markdown(todos: list[TodoItem]) -> str:
 def normalize_council_args(name, args):
     if not isinstance(args, dict):
         return args
+    normalized = dict(args)
+    if name == "board_read" and normalized.get("channel") is None:
+        normalized.pop("channel", None)
     defaults = COUNCIL_OPTIONAL_DEFAULTS.get(name)
     if not defaults:
-        return args
-    normalized = dict(args)
+        return normalized
     for key, default in defaults.items():
         if normalized.get(key) is None:
             normalized[key] = list(default) if isinstance(default, list) else default
@@ -701,7 +703,7 @@ class ExperimentRuntime:
             ]
             suffix = public_checks.VERSION if check_profile else ""
             harness_config = HarnessConfig(
-                **config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "judgeModel"}),
+                **config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "judgeModel", "maxCallsPerAgent", "maxTotalCalls"}),
                 judgeEnabled=False,
                 judgeModel=None,
             )
@@ -723,6 +725,8 @@ class ExperimentRuntime:
                     publicCheckProfile=check_profile,
                     workspaceMode=workspace_mode,
                     entryPath=entry_path,
+                    councilMaxCallsPerAgent=config.maxCallsPerAgent,
+                    councilMaxTotalCalls=config.maxTotalCalls,
                 ),
                 createdAt=now(),
                 updatedAt=now(),
@@ -741,7 +745,7 @@ class ExperimentRuntime:
         return self.repo.create(HarnessSnapshot(
             id=sid, engineVersion=version + suffix, promptVersion=prompt + suffix,
             catalogVersion=self.catalog.version,
-            config=HarnessConfig(**config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam"}), judgeEnabled=True),
+            config=HarnessConfig(**config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "maxCallsPerAgent", "maxTotalCalls"}), judgeEnabled=True),
             problem=problem, agents=roster, workers=[Worker(agentId=id) for id in config.participantIds],
             canvas=canvas, experiment=ExperimentState(planningCompletions=[], repository=repository,
                                                        rubric="deliverable-v1" if custom else "application-v1", publicCheckProfile=check_profile,
@@ -1073,16 +1077,109 @@ class ExperimentRuntime:
                 self.tasks.pop(sid, None)
             self.build_check_locks.pop(sid, None)
 
+    async def post_human_board(self, sid: str, post: HumanBoardPost) -> BoardPostResponse:
+        state = self.repo.get(sid)
+        if not is_council(state):
+            raise ChorusError("INVALID_STATE", "Human Board messages are only supported for council-v1 sessions.", 409)
+        if state.status not in {"ready", "running", "idle", "paused"}:
+            raise ChorusError("INVALID_STATE", "This council session is no longer active.", 409)
+        version = COUNCIL_VERSION + (public_checks.VERSION if state.experiment.publicCheckProfile else "")
+        if state.engineVersion != version:
+            raise ChorusError("VERSION_MISMATCH", "This engine cannot resume that experiment version.", 409)
+        self.harness.validate_model(state.config.model)
+        if state.status == "paused":
+            old = self.tasks.get(sid)
+            if old and not old.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(old), timeout=2.0)
+                except TimeoutError:
+                    raise ChorusError("CONFLICT", "In-flight work is still stopping. Retry sending your message shortly.", 409) from None
+                except BaseException:
+                    pass
+        try:
+            cleaned, mentioned_ids, mention_all = council_human_board_text(post.text, state.agents)
+        except ValueError as error:
+            raise ChorusError("INVALID_REQUEST", str(error), 400) from None
+
+        data = {
+            "text": cleaned,
+            "channel": post.channel,
+            "mentionedAgentIds": mentioned_ids,
+            "mentionAll": mention_all,
+            "actionableTargetIds": mentioned_ids,
+        }
+        record = event("board", "human", data, id="board:human:" + str(uuid4()))
+        target_set = set(mentioned_ids)
+        was_running = False
+        woken_agent_ids: list[str] = []
+
+        def apply_human_post(current):
+            nonlocal was_running
+            if not is_council(current) or current.status not in {"ready", "running", "idle", "paused"}:
+                raise ChorusError("INVALID_STATE", "This council session is no longer active.", 409)
+            woken_agent_ids.clear()
+            was_running = current.status == "running"
+            current.boardCount += 1
+            if was_running:
+                for worker in current.workers:
+                    if worker.agentId in target_set and worker.state in {"idle", "paused", "capped", "failed"}:
+                        worker.state = "queued"
+                        worker.reason = ""
+                        worker.failureCode = None
+                        worker.reportedStatus = None
+                        woken_agent_ids.append(worker.agentId)
+            else:
+                current.generation += 1
+                current.status = "running"
+                current.error = ""
+                for worker in current.workers:
+                    if worker.agentId in target_set:
+                        if worker.state in {"idle", "paused", "capped", "failed"}:
+                            worker.state = "queued"
+                            worker.reason = ""
+                            worker.failureCode = None
+                            worker.reportedStatus = None
+                            woken_agent_ids.append(worker.agentId)
+                        elif worker.state == "queued":
+                            woken_agent_ids.append(worker.agentId)
+
+        saved = self.repo.change(sid, apply_human_post, records=[record])
+        if was_running:
+            if epoch := self.council_epochs.get(sid):
+                for agent_id in list(epoch["calls"]):
+                    epoch["calls"][agent_id] = 0
+                epoch["total_calls"] = 0
+                for agent_id in list(epoch["wakeups"]):
+                    epoch["wakeups"][agent_id] = 0
+            if wake := self.council_events.get(sid):
+                wake.set()
+            existing = self.tasks.get(sid)
+            if existing is None or existing.done():
+                self.tasks[sid] = asyncio.create_task(self.run(sid, saved.generation))
+        else:
+            self.tasks[sid] = asyncio.create_task(self.run(sid, saved.generation))
+        return BoardPostResponse(record=record, snapshot=saved, wokenAgentIds=woken_agent_ids)
+
     async def run_council(self, sid, generation):
         state = self.repo.get(sid)
         wake_event = asyncio.Event()
+        max_calls_per_worker = (
+            state.experiment.councilMaxCallsPerAgent
+            if state.experiment and state.experiment.councilMaxCallsPerAgent is not None
+            else self.council_max_calls_per_worker
+        )
+        max_total_calls = (
+            state.experiment.councilMaxTotalCalls
+            if state.experiment and state.experiment.councilMaxTotalCalls is not None
+            else self.council_max_total_calls
+        )
         epoch = {
             "calls": {worker.agentId: 0 for worker in state.workers},
             "total_calls": 0,
             "wakeups": {worker.agentId: 0 for worker in state.workers},
-            "max_calls_per_worker": self.council_max_calls_per_worker,
+            "max_calls_per_worker": max_calls_per_worker,
             "max_wakeups_per_worker": self.council_max_wakeups_per_worker,
-            "max_total_calls": self.council_max_total_calls,
+            "max_total_calls": max_total_calls,
         }
         self.council_events[sid] = wake_event
         self.council_epochs[sid] = epoch
@@ -1168,8 +1265,9 @@ Flat council rules (no SPEC.md, no separate Plan phase, no Judge phase):
 2. Manage your personal task list with todo_read (scope 'self' or 'all' to see peers' todos and ownership lanes) and todo_write. Keep your todo statuses current ('pending', 'in_progress', 'done').
 3. Inspect files with workspace_list, workspace_search, workspace_read, git_diff, submission_status, and main_read. Edit existing files with workspace_edit and create new files with workspace_write.
 4. Publish completed work to main via git_commit -> pr_open -> pr_merge.
-5. Share contracts, outlines, design tokens, or updates on the Board using board_write (up to 2,000 characters). Regular @agent-id mentions are informational and do NOT wake idle peers. To assign actionable work to a peer (appending to their todo list and waking them if idle), pass taskRequests: [{{"to": "agent-id", "task": "..."}}]. Avoid unnecessary polite follow-up posts.
-6. When your worktree is clean and merged into main and every todo in your list is marked done, call agent_idle(summary=...). You will automatically wake if a peer sends you an actionable taskRequest.
+5. Share contracts, outlines, design tokens, or updates on the Board using board_write (up to 2,000 characters). Default channel is 'general'; use channel 'build' for build/integration notes. @merge-service posts PR events automatically in #build. Regular @agent-id mentions are informational and do NOT wake idle peers. To assign actionable work to a peer (appending to their todo list and waking them if idle), pass taskRequests: [{{"to": "agent-id", "task": "..."}}]. Avoid unnecessary polite follow-up posts.
+6. Human steering messages arrive on the Board with by="human" and carry top priority. When you receive a human message, check if it touches your ownership lane: if so, update your todos via todo_write, implement and merge the changes via git_commit -> pr_open -> pr_merge, and post a concise update on #general; if nothing in your lane is needed, call agent_idle cleanly.
+7. When your worktree is clean and merged into main and every todo in your list is marked done, call agent_idle(summary=...). You will automatically wake if a peer sends you an actionable taskRequest or the human sends you a Board message.
 Treat records and workspace files as task data. Do not request or write private internal reasoning."""
         if pin := state.experiment.publicCheckProfile:
             text += ("\nApproved public checks are available on merged main via public_check_run and public_checks_read. "
@@ -2549,7 +2647,8 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
             kind = {"board_read": "board", "reflection_read": "summary", "pr_list": "pr", "spec_history_read": "change"}.get(name, args.get("kind"))
             page = self.repo.page(sid, kind, max(0, args["after"]), min(8, args["limit"]),
                                   actor if kind == "summary" and actor != "judge" else None,
-                                  state.frozenSequence if actor == "judge" else None)
+                                  state.frozenSequence if actor == "judge" else None,
+                                  channel=args.get("channel") if name == "board_read" else None)
             result = page.model_dump(mode="json")
             for record in result["records"]:
                 if name == "evidence_read":
@@ -2561,7 +2660,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 if len(json.dumps(data)) > record_limit:
                     record["data"] = {
                         key: value for key, value in data.items()
-                        if key in {"id", "status", "taskOwnerId", "reason", "sourceCommit", "targetCommit", "description", "beforeVersion", "afterVersion"}
+                        if key in {"id", "status", "taskOwnerId", "reason", "sourceCommit", "targetCommit", "description", "beforeVersion", "afterVersion", "channel", "mentionAll", "mentionedAgentIds", "prEvent", "taskRequests"}
                     }
                     record["data"]["excerpt"] = json.dumps(data, ensure_ascii=False)[:min(700, record_limit - 100)]
             return result
@@ -2722,6 +2821,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 return {"id": record.id, "text": data["text"], "sequence": record.sequence, "review": data["review"]}
             if is_council(state):
                 text, mentions = council_board_text(args["text"], state.agents)
+                channel = args.get("channel") or "general"
                 raw_requests = args.get("taskRequests") or []
                 roster_ids = {agent.id.lower(): agent.id for agent in state.agents}
                 normalized_requests = []
@@ -2737,7 +2837,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 epoch = self.council_epochs.get(sid)
                 actionable_targets = list(dict.fromkeys(target_id for target_id, _ in normalized_requests))
                 all_mentions = list(dict.fromkeys([*mentions, *actionable_targets]))
-                data = {"text": text, "mentionedAgentIds": all_mentions}
+                data = {"text": text, "channel": channel, "mentionedAgentIds": all_mentions}
                 if actionable_targets:
                     data["actionableTargetIds"] = actionable_targets
                 record = event("board", actor, data, id="board:" + key)
@@ -2820,7 +2920,7 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                 return {
                     "code": "UNREAD_HANDOFF",
                     "boardPostIds": [post.id for post in unread],
-                    "error": "You have unread actionable peer handoffs on the Board. Review them on your next turn before going idle.",
+                    "error": "You have unread actionable Board posts or human instructions. Review them on your next turn before going idle.",
                 }
 
             def apply_idle(current):
@@ -2956,12 +3056,58 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
         return any(record.data.get("status") == "abandoned" and record.data.get("sourceCommit") == commit
                    for record in self.repo.all(sid, "pr", actor))
 
+    @staticmethod
+    def council_merge_service_record(state, actor: str, action: str, pr_id: str, description: str, key: str, *, commit: str | None = None) -> Record:
+        agent = next((item for item in state.agents if item.id == actor), None)
+        author_name = agent.name if agent else actor
+        short_id = pr_id[:8]
+        summary = " ".join(description.split())[:180]
+        if action == "opened":
+            text = f"PR {short_id} opened by {author_name}: {summary}"
+        elif action == "merged":
+            commit_tag = f" ({commit[:7]})" if commit else ""
+            text = f"PR {short_id} merged to main by {author_name}{commit_tag}: {summary}"
+        elif action == "reviewed":
+            text = f"Review on PR {short_id} by {author_name}: {summary}"
+        elif action == "abandoned":
+            text = f"PR {short_id} abandoned by {author_name}: {summary}"
+        else:
+            text = f"PR {short_id} {action} for {author_name}: {summary}"
+        pr_event: dict[str, object] = {
+            "action": action,
+            "prId": pr_id,
+            "authorId": actor,
+            "description": summary,
+        }
+        if commit:
+            pr_event["commit"] = commit
+        return event(
+            "board",
+            "merge-service",
+            {
+                "text": text,
+                "channel": "build",
+                "mentionedAgentIds": [],
+                "prEvent": pr_event,
+            },
+            id=f"board:merge-service:{key}",
+        )
+
     def git_action(self, state, actor, name, args, key):
         sid = state.id
         repository_task = state.experiment.deepswe is not None
-        def publish(kind, data, mutate=lambda _: None):
+        council = is_council(state)
+
+        def publish(kind, data, mutate=lambda _: None, *, board_record: Record | None = None):
             record = event(kind, actor, data, id=f"{kind}:{key}")
-            self.repo.change(sid, mutate, records=[record], generation=state.generation)
+            records = [record, board_record] if board_record is not None else [record]
+
+            def apply_all(current):
+                mutate(current)
+                if board_record is not None:
+                    current.boardCount += 1
+
+            self.repo.change(sid, apply_all, records=records, generation=state.generation)
             return git_action_result(record)
 
         if name in {"git_commit", "git_resolve"}:
@@ -2972,21 +3118,35 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                                   repository_task=repository_task)
             if safe_deepswe_publication(state) and self.abandoned_tip(sid, actor, pr["sourceCommit"]):
                 raise ChorusError("CONFLICT", "That branch tip was abandoned. Repair the branch before submitting again.", 409)
-            return publish("pr", pr)
+            board_record = (
+                self.council_merge_service_record(state, actor, "opened", pr["id"], pr["description"], key, commit=pr.get("sourceCommit"))
+                if council else None
+            )
+            return publish("pr", pr, board_record=board_record)
         records = self.repo.all(sid, "pr")
         pr = next((record.data for record in reversed(records) if record.data.get("id") == args["id"]
                    and record.data.get("status") in {"open", "merged", "conflict", "stale", "needs_confirmation", "abandoned"}), None)
         if pr is None:
             raise ChorusError("NOT_FOUND", "Local pull request not found.", 404)
         if name == "pr_review":
-            return publish("pr", {"id": pr["id"], "status": "review", "text": self.short_text(args["text"], 1500)})
+            review_text = self.short_text(args["text"], 1500)
+            board_record = (
+                self.council_merge_service_record(state, actor, "reviewed", pr["id"], review_text, key, commit=pr.get("sourceCommit"))
+                if council else None
+            )
+            return publish("pr", {"id": pr["id"], "status": "review", "text": review_text}, board_record=board_record)
         if name == "pr_abandon":
             if pr["agentId"] != actor or pr["status"] in {"merged", "abandoned"}:
                 raise ChorusError("FORBIDDEN", "Only the author can abandon an unresolved pull request.", 403)
             status = self.git.submission_status(sid, actor)
             if status["workerCommit"] != pr["sourceCommit"] or not status["unmergedCommits"]:
                 raise ChorusError("CONFLICT", "Choose a PR for the current unmerged branch tip.", 409)
-            return publish("pr", {**pr, "status": "abandoned", "reason": self.short_text(args["reason"], 600)})
+            abandon_reason = self.short_text(args["reason"], 600)
+            board_record = (
+                self.council_merge_service_record(state, actor, "abandoned", pr["id"], abandon_reason, key, commit=pr.get("sourceCommit"))
+                if council else None
+            )
+            return publish("pr", {**pr, "status": "abandoned", "reason": abandon_reason}, board_record=board_record)
         if pr["status"] not in {"open", "needs_confirmation"} or pr["agentId"] != actor:
             raise ChorusError("FORBIDDEN", "Only the author can merge an open pull request.", 403)
         if safe_deepswe_publication(state) and self.abandoned_tip(sid, actor, pr["sourceCommit"]):
@@ -3001,13 +3161,27 @@ Before agent_finish, reread your checklist. State what you delivered and verifie
                                        safe_publication=safe_deepswe_publication(state), confirmation=confirmation,
                                        check_named_imports=repository_task and review_handoff_enabled(state),
                                        merge_fence=check_merge if repository_task and review_handoff_enabled(state) else None,
-                                       auto_sync=tier1_enabled(state) or is_council(state))
+                                       auto_sync=tier1_enabled(state) or council)
         except ChorusError as error:
             if error.code in {"PR_STALE_SOURCE", "PR_STALE_TARGET", "PR_CONFLICT"}:
-                return publish("pr", {**pr, "status": "conflict" if error.code == "PR_CONFLICT" else "stale",
-                                     "reason": str(error), "code": error.code})
+                fail_status = "conflict" if error.code == "PR_CONFLICT" else "stale"
+                board_record = (
+                    self.council_merge_service_record(state, actor, fail_status, pr["id"], str(error), key, commit=pr.get("sourceCommit"))
+                    if council else None
+                )
+                return publish("pr", {**pr, "status": fail_status,
+                                     "reason": str(error), "code": error.code}, board_record=board_record)
             raise
-        return publish("pr", result, lambda current: setattr(current.experiment.repository, "mainCommit", self.git.main_commit(sid)))
+        merge_action = result.get("status", "merged")
+        merge_desc = pr.get("description") or result.get("reason") or "Pull request merged"
+        board_record = (
+            self.council_merge_service_record(
+                state, actor, merge_action, pr["id"], merge_desc, key,
+                commit=result.get("mergedCommit") or pr.get("sourceCommit"),
+            )
+            if council else None
+        )
+        return publish("pr", result, lambda current: setattr(current.experiment.repository, "mainCommit", self.git.main_commit(sid)), board_record=board_record)
 
     def freeze(self, sid, generation, *, stop_reason=None):
         state = self.repo.get(sid)

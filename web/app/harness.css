@@ -1023,6 +1023,7 @@
 .work-panes .board-pane {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 .work-panes .repository-pane {
   display: grid;

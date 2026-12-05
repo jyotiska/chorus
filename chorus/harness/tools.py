@@ -94,6 +94,60 @@ def council_board_text(text: str, agents, *, max_chars: int = COUNCIL_BOARD_MAX_
     return cleaned, list(dict.fromkeys(mentioned))
 
 
+def council_human_board_text(
+    text: str,
+    agents,
+    *,
+    max_chars: int = COUNCIL_BOARD_MAX_CHARS,
+) -> tuple[str, list[str], bool]:
+    """Validate a human council Board post and resolve @all, @agent-id, @FullName, and @FirstName tags."""
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned or len(cleaned) > max_chars:
+        raise ValueError(f"Board post must be between 1 and {max_chars} characters.")
+    if any((ord(ch) < 32 and ch not in {"\n", "\t"}) or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Board post cannot contain control characters.")
+
+    mention_all = bool(re.search(r"(?<![\w@])@all(?![A-Za-z0-9_-])", cleaned, flags=re.IGNORECASE))
+
+    alias_map: dict[str, list[str]] = {}
+
+    def register(alias: str, agent_id: str) -> None:
+        key = " ".join(alias.split()).casefold()
+        if not key or key == "all":
+            return
+        bucket = alias_map.setdefault(key, [])
+        if agent_id not in bucket:
+            bucket.append(agent_id)
+
+    for agent in agents:
+        register(agent.id, agent.id)
+        register(agent.name, agent.id)
+        parts = agent.name.strip().split()
+        if parts and len(parts[0]) >= 2:
+            register(parts[0], agent.id)
+
+    mentioned: list[str] = []
+    if alias_map:
+        ordered_aliases = sorted(alias_map.keys(), key=len, reverse=True)
+        alternation = "|".join(re.escape(alias).replace(r"\ ", r"\s+") for alias in ordered_aliases)
+        pattern = re.compile(rf"(?<![\w@])@({alternation})(?![A-Za-z0-9_-])", flags=re.IGNORECASE)
+        for match in pattern.finditer(cleaned):
+            matched_key = " ".join(match.group(1).split()).casefold()
+            for agent_id in alias_map.get(matched_key, ()):
+                if agent_id not in mentioned:
+                    mentioned.append(agent_id)
+
+    if not mention_all and not mentioned:
+        mention_all = True
+
+    if mention_all:
+        for agent in agents:
+            if agent.id not in mentioned:
+                mentioned.append(agent.id)
+
+    return cleaned, mentioned, mention_all
+
+
 class ToolRuntime:
     def __init__(self, repository):
         self.repo = repository

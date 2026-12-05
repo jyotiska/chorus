@@ -495,6 +495,8 @@ export type Checkpoint = boolean;
 export type Buildapplicationchecks = BuildApplicationCheck[];
 export type Workspacemode = ("deliverables" | "webapp") | null;
 export type Entrypath = string | null;
+export type Councilmaxcallsperagent = number | null;
+export type Councilmaxtotalcalls = number | null;
 export type Error1 = string;
 export type Createdat3 = string;
 export type Updatedat1 = string;
@@ -550,6 +552,8 @@ export type Publicchecks2 = string | null;
 export type Mode = "council-v1" | "experiment";
 export type Workspacemode1 = ("deliverables" | "webapp") | null;
 export type Autogenerateteam = boolean;
+export type Maxcallsperagent = number | null;
+export type Maxtotalcalls = number | null;
 export type Id15 = string;
 export type Name5 = string;
 export type Status8 = string;
@@ -611,6 +615,8 @@ export type Id17 = string;
 export type Agents10 = GeneratedPersona[];
 export type Workspacemode2 = ("deliverables" | "webapp") | null;
 export type Entrypath1 = string | null;
+export type Councilmaxcallsperagent1 = number | null;
+export type Councilmaxtotalcalls1 = number | null;
 export type Problemid2 = string;
 export type Customstatement1 = string | null;
 export type Model6 = string;
@@ -641,6 +647,9 @@ export type Forwards = WorkspacePort[];
 export type Action2 = "run" | "stop" | "reset" | "forward";
 export type Port1 = number | null;
 export type Url1 = string;
+export type Text2 = string;
+export type Channel = "general" | "build";
+export type Wokenagentids = string[];
 export type Error4 = string;
 export type Code =
   | "BACKEND_UNAVAILABLE"
@@ -869,6 +878,8 @@ export interface HarnessContracts {
   workspaceRuntime: WorkspaceRuntime;
   workspaceAction: WorkspaceAction;
   terminalTicket: TerminalTicket;
+  boardPost: HumanBoardPost;
+  boardPostResponse: BoardPostResponse;
 }
 export interface HarnessCatalog {
   version: Version;
@@ -1071,6 +1082,8 @@ export interface ExperimentState {
   buildApplicationChecks?: Buildapplicationchecks;
   workspaceMode?: Workspacemode;
   entryPath?: Entrypath;
+  councilMaxCallsPerAgent?: Councilmaxcallsperagent;
+  councilMaxTotalCalls?: Councilmaxtotalcalls;
 }
 export interface PlanningCompletion {
   agentId: Agentid6;
@@ -1337,6 +1350,8 @@ export interface ExperimentConfig {
   mode: Mode;
   workspaceMode?: Workspacemode1;
   autoGenerateTeam?: Autogenerateteam;
+  maxCallsPerAgent?: Maxcallsperagent;
+  maxTotalCalls?: Maxtotalcalls;
 }
 export interface CampaignSummary {
   id: Id15;
@@ -1423,6 +1438,8 @@ export interface TeamGeneration {
   agents: Agents10;
   workspaceMode?: Workspacemode2;
   entryPath?: Entrypath1;
+  councilMaxCallsPerAgent?: Councilmaxcallsperagent1;
+  councilMaxTotalCalls?: Councilmaxtotalcalls1;
 }
 export interface TeamGenerationRequest {
   problemId: Problemid2;
@@ -1477,6 +1494,15 @@ export interface WorkspaceAction {
 }
 export interface TerminalTicket {
   url: Url1;
+}
+export interface HumanBoardPost {
+  text: Text2;
+  channel: Channel;
+}
+export interface BoardPostResponse {
+  record: Record;
+  snapshot: HarnessSnapshot;
+  wokenAgentIds: Wokenagentids;
 }
 export interface APIError {
   error: Error4;
