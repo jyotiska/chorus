@@ -13,7 +13,7 @@ import { HarnessClient, HarnessError } from "./harness-client";
 import type { BoardChannel, ExperimentTasks, HarnessAction, HarnessCatalog, HarnessSnapshot, HarnessRecord, HarnessUsage, Persona, RepositoryCommitDiff, RepositoryFile, RepositoryTree, Usage } from "./harness-client";
 import { ChorusClient } from "./client";
 import type { Snapshot as LegacySnapshot } from "./client";
-import { RepositoryFileViewer } from "./repository-viewer";
+import { FileTypeBadge, RepositoryFileViewer, useHighlightedCodeLines } from "./repository-viewer";
 import styles from "./harness-workspace.module.css";
 
 const client = new HarnessClient();
@@ -443,7 +443,7 @@ function useRecords(snapshot: HarnessSnapshot, kind: string, agent?: string, ena
     }
     void read().catch((error: unknown) => { if (active) setResult({ key, records: previous.records, error: error instanceof Error ? error.message : "Could not load records." }); });
     return () => { active = false; };
-  }, [snapshot.id, snapshot.revision, kind, agent, enabled, attempt]);
+  }, [snapshot.id, snapshot.revision, snapshot.sequence, kind, agent, enabled, attempt]);
   const retry = () => setAttempt((value) => value + 1);
   return result.key === currentKey
     ? { ...result, loaded: true, retry }
@@ -645,6 +645,7 @@ function PostToolCalls({ snapshot, record, since }: { snapshot: HarnessSnapshot;
 
 // Lets a host open its canvas view without coupling the board to its layout.
 export const OpenCanvasContext = createContext<((opener: HTMLButtonElement) => void) | null>(null);
+export const OpenCodeBranchContext = createContext<((branch: string, path?: string) => void) | null>(null);
 
 type BoardChannelFilter = "all" | BoardChannel;
 
@@ -1421,6 +1422,14 @@ function ExperimentSpecView({ snapshot }: { snapshot: HarnessSnapshot }) {
 type RepositoryEntries = Map<string, RepositoryTree["entries"]>;
 type RepositoryMetadata = NonNullable<HarnessSnapshot["experiment"]>["repository"];
 
+function FolderChevron() {
+  return (
+    <svg className={styles.treeChevron} width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M4.25 2.75L7.5 6L4.25 9.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function RepositoryFolder({ path, entries, selected, openFile }: {
   path: string;
   entries: RepositoryEntries;
@@ -1432,18 +1441,23 @@ function RepositoryFolder({ path, entries, selected, openFile }: {
     <ul role="list" className={styles.repositoryFiles}>
       {items.map((item) => {
         const name = item.path.slice(item.path.lastIndexOf("/") + 1);
+        const containsSelected = selected.startsWith(`${item.path}/`);
         return (
           <li key={item.path}>
             {item.kind === "directory" ? (
-              <details>
-                <summary>{name}/</summary>
+              <details className={styles.treeFolder} open={containsSelected || undefined}>
+                <summary className={styles.treeFolderSummary}>
+                  <FolderChevron />
+                  <span className={styles.treeFolderName}>{name}/</span>
+                </summary>
                 <RepositoryFolder path={item.path} entries={entries} selected={selected} openFile={openFile} />
               </details>
             ) : item.kind === "submodule" ? (
-              <span>{name} (submodule)</span>
+              <span className={styles.treeSubmodule}>{name} (submodule)</span>
             ) : (
-              <button type="button" aria-pressed={selected === item.path} onClick={() => openFile(item.path)}>
-                {name}{item.kind === "link" && " (link)"}
+              <button type="button" className={styles.treeFileButton} aria-pressed={selected === item.path} onClick={() => openFile(item.path)}>
+                <FileTypeBadge path={item.path} compact />
+                <span className={styles.treeFileName}>{name}{item.kind === "link" && " (link)"}</span>
               </button>
             )}
           </li>
@@ -1490,48 +1504,313 @@ function repositoryChanges(commits: HarnessRecord[], prs: HarnessRecord[], repos
   return changes.sort((a, b) => b.record.sequence - a.record.sequence);
 }
 
-type DiffRow = { line: string; kind?: "file" | "hunk" | "added" | "removed"; old?: number; next?: number };
+type DiffRow = {
+  kind: "hunk" | "added" | "removed" | "context" | "meta";
+  prefix: string;
+  code: string;
+  old?: number;
+  next?: number;
+};
 
-function diffRows(lines: string[]): DiffRow[] {
-  let oldLine = 0, newLine = 0, inHunk = false;
-  return lines.map((line) => {
-    if (/^(diff --git|index |--- |\+\+\+ )/.test(line)) {
-      inHunk = false;
-      return { line, kind: "file" };
-    }
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunk) {
-      oldLine = Number(hunk[1]);
-      newLine = Number(hunk[2]);
-      inHunk = true;
-      return { line, kind: "hunk" };
-    }
-    if (line.startsWith("@@")) return { line, kind: "hunk" };
-    if (line.startsWith("+")) return { line, kind: "added", next: inHunk ? newLine++ : undefined };
-    if (line.startsWith("-")) return { line, kind: "removed", old: inHunk ? oldLine++ : undefined };
-    if (inHunk && !line.startsWith("\\")) return { line, old: oldLine++, next: newLine++ };
-    return { line };
-  });
+type ParsedDiffFile = {
+  path: string;
+  status: "added" | "deleted" | "renamed" | "modified";
+  added: number;
+  removed: number;
+  rows: DiffRow[];
+  binary?: boolean;
+};
+
+function cleanDiffPath(raw: string): string {
+  const trimmed = raw.trim().replace(/^"(.*)"$/, "$1");
+  if (trimmed === "/dev/null") return "";
+  return trimmed.replace(/^[ab]\//, "");
 }
 
-function DiffPreview({ patch }: { patch: string }) {
+function parseUnifiedDiff(patch: string, fallbackPath = ""): ParsedDiffFile[] {
   const lines = patch.split("\n");
-  if (lines.length > 5000) return <pre className={styles.repositoryDiff} tabIndex={0} aria-label="Unified diff"><code>{patch}</code></pre>;
-  const added = lines.filter((line) => line.startsWith("+") && !line.startsWith("+++")).length;
-  const removed = lines.filter((line) => line.startsWith("-") && !line.startsWith("---")).length;
+  const rawSections: string[][] = [];
+  let current: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      if (current.length) rawSections.push(current);
+      current = [line];
+    } else {
+      current.push(line);
+    }
+  }
+  if (current.length) rawSections.push(current);
+
+  const files: ParsedDiffFile[] = [];
+  for (const section of rawSections) {
+    let oldPath = "";
+    let newPath = "";
+    let status: ParsedDiffFile["status"] = "modified";
+    let binary = false;
+    let oldLine = 0;
+    let newLine = 0;
+    let inHunk = false;
+    let added = 0;
+    let removed = 0;
+    const rows: DiffRow[] = [];
+
+    for (let i = 0; i < section.length; i += 1) {
+      const line = section[i];
+      // Drop trailing empty line from split("\n")
+      if (i === section.length - 1 && line === "" && rows.length > 0) continue;
+      if (line.startsWith("diff --git ")) {
+        const match = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+        if (match) {
+          oldPath = match[1];
+          newPath = match[2];
+        }
+        inHunk = false;
+        continue;
+      }
+      if (line.startsWith("new file mode ")) {
+        status = "added";
+        continue;
+      }
+      if (line.startsWith("deleted file mode ")) {
+        status = "deleted";
+        continue;
+      }
+      if (line.startsWith("rename from ")) {
+        oldPath = line.slice("rename from ".length).trim();
+        status = "renamed";
+        continue;
+      }
+      if (line.startsWith("rename to ")) {
+        newPath = line.slice("rename to ".length).trim();
+        status = "renamed";
+        continue;
+      }
+      if (/^(index |old mode |new mode |similarity index |dissimilarity index |copy from |copy to )/.test(line)) {
+        continue;
+      }
+      if (line.startsWith("--- ")) {
+        const p = cleanDiffPath(line.slice(4));
+        if (!p) status = "added";
+        else oldPath = p;
+        inHunk = false;
+        continue;
+      }
+      if (line.startsWith("+++ ")) {
+        const p = cleanDiffPath(line.slice(4));
+        if (!p) status = "deleted";
+        else newPath = p;
+        inHunk = false;
+        continue;
+      }
+      if (line.startsWith("Binary files ") || line === "GIT binary patch") {
+        binary = true;
+        continue;
+      }
+      const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+      if (hunk) {
+        oldLine = Number(hunk[1]);
+        newLine = Number(hunk[2]);
+        inHunk = true;
+        rows.push({ kind: "hunk", prefix: "", code: line });
+        continue;
+      }
+      if (line.startsWith("@@")) {
+        inHunk = true;
+        rows.push({ kind: "hunk", prefix: "", code: line });
+        continue;
+      }
+      if (line.startsWith("+")) {
+        added += 1;
+        rows.push({ kind: "added", prefix: "+", code: line.slice(1), next: inHunk ? newLine++ : undefined });
+        continue;
+      }
+      if (line.startsWith("-")) {
+        removed += 1;
+        rows.push({ kind: "removed", prefix: "-", code: line.slice(1), old: inHunk ? oldLine++ : undefined });
+        continue;
+      }
+      if (line.startsWith("\\")) {
+        rows.push({ kind: "meta", prefix: "", code: line });
+        continue;
+      }
+      if (inHunk) {
+        const hasLeadingSpace = line.startsWith(" ");
+        rows.push({
+          kind: "context",
+          prefix: hasLeadingSpace ? " " : "",
+          code: hasLeadingSpace ? line.slice(1) : line,
+          old: oldLine++,
+          next: newLine++,
+        });
+      } else if (line.trim()) {
+        rows.push({ kind: "meta", prefix: "", code: line });
+      }
+    }
+
+    const resolvedPath = newPath || oldPath || fallbackPath;
+    if (rows.length > 0 || binary || resolvedPath) {
+      files.push({ path: resolvedPath, status, added, removed, rows, binary });
+    }
+  }
+  return files;
+}
+
+function splitFilePath(filePath: string): { dir: string; base: string } {
+  const idx = filePath.lastIndexOf("/");
+  if (idx < 0) return { dir: "", base: filePath };
+  return { dir: filePath.slice(0, idx + 1), base: filePath.slice(idx + 1) };
+}
+
+function DiffFileCard({
+  file,
+  collapsed,
+  onToggle,
+  compact = false,
+}: {
+  file: ParsedDiffFile;
+  collapsed: boolean;
+  onToggle: () => void;
+  compact?: boolean;
+}) {
+  const codeLines = useMemo(
+    () => file.rows.map((row) => (row.kind === "added" || row.kind === "removed" || row.kind === "context" ? row.code : "")),
+    [file.rows],
+  );
+  const highlighted = useHighlightedCodeLines(collapsed ? [] : codeLines, file.path || undefined);
+  const { dir, base } = splitFilePath(file.path);
+
   return (
-    <pre className={`${styles.repositoryDiff} ${styles.numberedDiff}`} tabIndex={0} aria-label="Unified diff">
-      <span className={styles.diffStat} aria-label={`${added} added, ${removed} removed`}>
-        <span data-tone="added">+{added}</span> <span data-tone="removed">−{removed}</span>
-      </span>
-      <code>
-        {diffRows(lines).map((row, index) => <span key={index} data-row={row.kind}>
-          <span className={styles.diffNumber} aria-hidden="true">{row.old ?? ""}</span>
-          <span className={styles.diffNumber} aria-hidden="true">{row.next ?? ""}</span>
-          <span className={styles.diffText} data-line={row.kind}>{row.line}</span>{"\n"}
-        </span>)}
-      </code>
-    </pre>
+    <section
+      className={`${styles.diffFileCard}${compact ? ` ${styles.diffFileCardCompact}` : ""}`}
+      aria-label={file.path ? `Diff for ${file.path}` : undefined}
+    >
+      {!compact && file.path && (
+        <header className={styles.diffFileHeader}>
+          <button
+            type="button"
+            className={styles.diffFileToggle}
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+          >
+            <svg
+              className={`${styles.diffCardChevron}${collapsed ? ` ${styles.diffCardChevronCollapsed}` : ""}`}
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="M2.75 4.25L6 7.5L9.25 4.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <FileTypeBadge path={file.path} compact />
+            <span className={styles.diffFilePath}>
+              {dir && <span className={styles.diffFileDir}>{dir}</span>}
+              <strong className={styles.diffFileBase}>{base}</strong>
+            </span>
+            {file.status !== "modified" && (
+              <span className={styles.diffFileStatus} data-status={file.status}>
+                {file.status === "added" ? "NEW" : file.status === "deleted" ? "DEL" : "REN"}
+              </span>
+            )}
+            <span className={styles.diffFileStats} aria-label={`${file.added} added, ${file.removed} removed`}>
+              {file.added > 0 && <span className={styles.diffStatAdd}>+{file.added}</span>}
+              {file.removed > 0 && <span className={styles.diffStatDel}>-{file.removed}</span>}
+            </span>
+          </button>
+        </header>
+      )}
+      {!collapsed && (
+        file.binary ? (
+          <p className={styles.diffBinaryNote}>Binary file changed.</p>
+        ) : (
+          <pre className={`${styles.repositoryDiff} ${styles.numberedDiff}${compact ? ` ${styles.compactDiff}` : ""}`} tabIndex={0}>
+            <code>
+              {file.rows.map((row, index) => {
+                if (row.kind === "hunk") {
+                  return (
+                    <span key={index} className={styles.diffRowLine} data-row="hunk">
+                      <span className={styles.diffNumber} aria-hidden="true">···</span>
+                      <span className={styles.diffNumber} aria-hidden="true">···</span>
+                      <span className={styles.diffText} data-line="hunk">{row.code}</span>{"\n"}
+                    </span>
+                  );
+                }
+                const html = highlighted?.[index];
+                return (
+                  <span key={index} className={styles.diffRowLine} data-row={row.kind}>
+                    <span className={styles.diffNumber} aria-hidden="true">{row.old ?? ""}</span>
+                    <span className={styles.diffNumber} aria-hidden="true">{row.next ?? ""}</span>
+                    <span className={styles.diffText} data-line={row.kind}>
+                      {row.prefix && <span className={styles.diffSign}>{row.prefix}</span>}
+                      {html !== undefined
+                        ? <span dangerouslySetInnerHTML={{ __html: html }} />
+                        : row.code}
+                    </span>{"\n"}
+                  </span>
+                );
+              })}
+            </code>
+          </pre>
+        )
+      )}
+    </section>
+  );
+}
+
+function DiffPreview({ patch, compact = false, filePath }: { patch: string; compact?: boolean; filePath?: string }) {
+  const lineCount = useMemo(() => patch.split("\n").length, [patch]);
+  const files = useMemo(() => (lineCount > 5000 ? [] : parseUnifiedDiff(patch, filePath)), [patch, filePath, lineCount]);
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+
+  if (lineCount > 5000) {
+    return (
+      <pre className={styles.repositoryDiff} tabIndex={0} aria-label="Unified diff">
+        <code>{patch}</code>
+      </pre>
+    );
+  }
+
+  const totalAdded = files.reduce((sum, item) => sum + item.added, 0);
+  const totalRemoved = files.reduce((sum, item) => sum + item.removed, 0);
+  const allCollapsed = files.length > 0 && files.every((item, idx) => Boolean(collapsedMap[`${idx}:${item.path}`]));
+
+  return (
+    <div className={`${styles.diffCardsContainer}${compact ? ` ${styles.diffCardsCompact}` : ""}`} aria-label="Unified diff">
+      {!compact && files.length > 1 && (
+        <div className={styles.diffSummaryBar}>
+          <span className={styles.diffSummaryCount}>
+            {files.length} files changed
+          </span>
+          <span className={styles.diffFileStats} aria-label={`${totalAdded} added, ${totalRemoved} removed`}>
+            <span className={styles.diffStatAdd}>+{totalAdded}</span>
+            <span className={styles.diffStatDel}>-{totalRemoved}</span>
+          </span>
+          <button
+            type="button"
+            className={styles.diffCollapseAll}
+            onClick={() => {
+              const next: Record<string, boolean> = {};
+              files.forEach((item, idx) => { next[`${idx}:${item.path}`] = !allCollapsed; });
+              setCollapsedMap(next);
+            }}
+          >
+            {allCollapsed ? "Expand all" : "Collapse all"}
+          </button>
+        </div>
+      )}
+      {files.map((file, idx) => {
+        const key = `${idx}:${file.path}`;
+        return (
+          <DiffFileCard
+            key={key}
+            file={file}
+            compact={compact}
+            collapsed={Boolean(collapsedMap[key])}
+            onToggle={() => setCollapsedMap((prev) => ({ ...prev, [key]: !prev[key] }))}
+          />
+        );
+      })}
+    </div>
   );
 }
 
@@ -1600,23 +1879,47 @@ function PublicChecksPanel({ snapshot, history = false }: { snapshot: HarnessSna
   </section>;
 }
 
-function RepositoryBrowser({ snapshot, repository, visible, frozenRevision }: {
+function RepositoryBrowser({
+  snapshot,
+  repository,
+  visible,
+  frozenRevision,
+  requestedBranch,
+  requestedPath,
+  requestNonce = 0,
+}: {
   snapshot: HarnessSnapshot;
   repository: RepositoryMetadata;
   visible: boolean;
   frozenRevision?: string;
+  requestedBranch?: string;
+  requestedPath?: string;
+  requestNonce?: number;
 }) {
   const { id, agents } = snapshot;
+  const council = isCouncilSession(snapshot);
   const commits = useRecords(snapshot, "commit", undefined, visible);
   const prs = useRecords(snapshot, "pr", undefined, visible);
-  const [branch, setBranch] = useState("main");
-  const [path, setPath] = useState("");
-  const [view, setView] = useState<"files" | "changes" | "checks">("files");
+  const [localBranch, setLocalBranch] = useState<{ nonce: number; value: string }>(() => ({
+    nonce: requestNonce, value: requestedBranch || "main",
+  }));
+  const [localPath, setLocalPath] = useState<{ nonce: number; value: string }>(() => ({
+    nonce: requestNonce, value: requestedPath || "",
+  }));
+  const [localView, setLocalView] = useState<{ nonce: number; value: "files" | "changes" | "checks" }>(() => ({
+    nonce: requestNonce, value: "files",
+  }));
   const [changeId, setChangeId] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [listing, setListing] = useState<{ branch: string; data?: RepositoryTree; error?: string }>();
   const [preview, setPreview] = useState<{ key: string; data?: RepositoryFile; error?: string }>();
   const [diff, setDiff] = useState<{ key: string; data?: RepositoryCommitDiff; error?: string }>();
+  const branch = localBranch.nonce === requestNonce ? localBranch.value : (requestedBranch || "main");
+  const path = localPath.nonce === requestNonce ? localPath.value : (requestedPath || "");
+  const view = localView.nonce === requestNonce ? localView.value : "files";
+  const setBranch = (value: string) => setLocalBranch({ nonce: requestNonce, value });
+  const setPath = (value: string) => setLocalPath({ nonce: requestNonce, value });
+  const setView = (value: "files" | "changes" | "checks") => setLocalView({ nonce: requestNonce, value });
   const allChanges = useMemo(
     () => repositoryChanges(commits.records, prs.records, repository),
     [commits.records, prs.records, repository],
@@ -1712,6 +2015,31 @@ function RepositoryBrowser({ snapshot, repository, visible, frozenRevision }: {
           {snapshot.experiment?.publicCheckProfile && <button type="button" aria-pressed={view === "checks"} onClick={() => setView("checks")}>Checks</button>}
           {view !== "checks" && <button type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh files</button>}
         </div>
+        {council && repository.worktrees.length > 0 && (
+          <div className={styles.branchPillStrip} role="group" aria-label="Worktree branches">
+            <button
+              type="button"
+              className={styles.branchPill}
+              aria-pressed={branch === "main"}
+              aria-label="Switch to branch main"
+              onClick={() => openBranch("main")}
+            >
+              main
+            </button>
+            {repository.worktrees.map((item) => (
+              <button
+                key={item.branch}
+                type="button"
+                className={styles.branchPill}
+                aria-pressed={branch === item.branch}
+                aria-label={`Switch to ${agentName(item.agentId)} branch`}
+                onClick={() => openBranch(item.branch)}
+              >
+                {agentName(item.agentId)}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {view === "checks" ? <PublicChecksPanel snapshot={snapshot} history /> : <div className={styles.repositoryLayout}>
         <section className={styles.repositoryTree} aria-label="File tree">
@@ -1731,7 +2059,10 @@ function RepositoryBrowser({ snapshot, repository, visible, frozenRevision }: {
         </section>
         {view === "files" ? (
           <section className={styles.repositoryPreview} aria-label="File preview">
-            <h3>{path ? <code>{path}</code> : "File preview"}</h3>
+            <div className={styles.repositoryFileHeader}>
+              {path && <FileTypeBadge path={path} compact />}
+              <h3>{path ? <code>{path}</code> : "File preview"}</h3>
+            </div>
             <RecordError message={file?.error ?? ""} />
             {path ? file?.data && treeRevision ? <RepositoryFileViewer key={fileKey} file={file.data} id={id}
               branch={branch} revision={treeRevision} path={path} openFile={setPath} /> : !file?.error && <p role="status">Loading file…</p> : (
@@ -1797,9 +2128,30 @@ function RepositoryBrowser({ snapshot, repository, visible, frozenRevision }: {
   );
 }
 
-export function ExperimentRepositoryView({ snapshot, visible = true }: { snapshot: HarnessSnapshot; visible?: boolean }) {
+export function ExperimentRepositoryView({
+  snapshot,
+  visible = true,
+  requestedBranch,
+  requestedPath,
+  requestNonce = 0,
+}: {
+  snapshot: HarnessSnapshot;
+  visible?: boolean;
+  requestedBranch?: string;
+  requestedPath?: string;
+  requestNonce?: number;
+}) {
   const repository = snapshot.experiment?.repository;
-  return repository ? <RepositoryBrowser snapshot={snapshot} repository={repository} visible={visible} /> : null;
+  return repository ? (
+    <RepositoryBrowser
+      snapshot={snapshot}
+      repository={repository}
+      visible={visible}
+      requestedBranch={requestedBranch}
+      requestedPath={requestedPath}
+      requestNonce={requestNonce}
+    />
+  ) : null;
 }
 
 type AgentState = { label: string; tone: "idle" | "active" | "waiting" | "blocked" | "failed" | "finished" };
@@ -2093,6 +2445,829 @@ function AgentInspector({ snapshot, agent, usage, usageLoaded, usageError, retry
       {name === "Reasoning summaries" && <AgentSummaries records={summaries} snapshot={snapshot} error={error} retry={retry} />}
     </section>)}
   </dialog>;
+}
+
+const secondListeners = new Set<() => void>();
+let secondNow = Date.now();
+let secondTimer: ReturnType<typeof setInterval> | undefined;
+
+function subscribeSecond(listener: () => void) {
+  secondListeners.add(listener);
+  if (!secondTimer) {
+    secondNow = Date.now();
+    secondTimer = setInterval(() => {
+      secondNow = Date.now();
+      for (const item of secondListeners) item();
+    }, 1000);
+  }
+  return () => {
+    secondListeners.delete(listener);
+    if (!secondListeners.size && secondTimer) {
+      clearInterval(secondTimer);
+      secondTimer = undefined;
+    }
+  };
+}
+
+function useLiveSecondNow(active: boolean) {
+  const noopSubscribe = useCallback(() => () => {}, []);
+  const live = useSyncExternalStore(active ? subscribeSecond : noopSubscribe, () => secondNow, () => 0);
+  return active ? live : 0;
+}
+
+function formatDuration(seconds: number): string {
+  const clamped = Math.max(0, Math.round(seconds));
+  if (clamped < 1) return "<1s";
+  if (clamped < 60) return `${clamped}s`;
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hours}h ${remMins}m`;
+}
+
+function formatCompactTokens(usage?: Usage): string {
+  if (!usage) return "";
+  const total = usage.inputTokens + usage.outputTokens;
+  if (total <= 0) return "";
+  if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(1)}M tok`;
+  if (total >= 1_000) return `${(total / 1_000).toFixed(1)}k tok`;
+  return `${total} tok`;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function numVal(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+const EXPLORE_TOOLS = new Set([
+  "workspace_read", "workspace_read_more", "main_read", "workspace_list", "workspace_search",
+  "git_diff", "submission_status", "board_read", "todo_read", "app_checks_read", "public_checks_read",
+  "pr_list", "pr_detail", "reflection_read", "reflection_detail",
+]);
+
+const EDIT_TOOLS = new Set([
+  "workspace_write", "workspace_edit", "workspace_delete", "workspace_rename", "workspace_restore",
+  "git_commit", "git_resolve", "pr_open", "pr_merge", "pr_merge_confirmed", "pr_review", "pr_abandon",
+]);
+
+type TraceGroup =
+  | { kind: "group"; id: string; category: "explore" | "edit"; label: string; records: HarnessRecord[] }
+  | { kind: "single"; id: string; record: HarnessRecord };
+
+function buildGroupLabel(category: "explore" | "edit", records: HarnessRecord[]): string {
+  const names = new Set(records.map((r) => text(r.data.name)));
+  if (category === "explore") {
+    const hasRead = names.has("workspace_read") || names.has("workspace_read_more") || names.has("main_read") || names.has("workspace_list");
+    const hasSearch = names.has("workspace_search");
+    const hasBoard = names.has("board_read") || names.has("todo_read");
+    if (hasRead && hasSearch) return "Explored files, searched workspace";
+    if (hasSearch && !hasRead) return "Searched workspace";
+    if (hasRead && hasBoard) return "Explored files, checked board";
+    if (hasRead) return "Explored files";
+    if (hasBoard) return "Checked board & todos";
+    return "Checked workspace";
+  }
+  const hasFileEdit = names.has("workspace_write") || names.has("workspace_edit") || names.has("workspace_delete")
+    || names.has("workspace_rename") || names.has("workspace_restore");
+  const hasMerge = names.has("pr_merge") || names.has("pr_merge_confirmed");
+  const hasCommitOrPr = names.has("git_commit") || names.has("git_resolve") || names.has("pr_open");
+  if (hasFileEdit && hasMerge) return "Edited files, updated main";
+  if (hasFileEdit && hasCommitOrPr) return "Edited files, committed changes";
+  if (hasFileEdit) return "Edited files";
+  if (hasMerge) return "Updated main";
+  if (hasCommitOrPr) return "Committed & opened PR";
+  return "Updated pull request";
+}
+
+function groupCouncilToolRecords(records: HarnessRecord[]): TraceGroup[] {
+  const groups: TraceGroup[] = [];
+  for (const record of records) {
+    const name = text(record.data.name);
+    const category: "explore" | "edit" | null = EXPLORE_TOOLS.has(name) ? "explore" : EDIT_TOOLS.has(name) ? "edit" : null;
+    if (!category) {
+      groups.push({ kind: "single", id: record.id, record });
+      continue;
+    }
+    const previous = groups.at(-1);
+    if (previous && previous.kind === "group" && previous.category === category) {
+      previous.records.push(record);
+      previous.label = buildGroupLabel(category, previous.records);
+    } else {
+      groups.push({
+        kind: "group",
+        id: `group:${record.id}`,
+        category,
+        label: buildGroupLabel(category, [record]),
+        records: [record],
+      });
+    }
+  }
+  return groups;
+}
+
+type TraceRowDescriptor = {
+  verb: string;
+  target: string;
+  filePath?: string;
+  meta?: string;
+  added?: number;
+  removed?: number;
+  statusTone?: "ok" | "bad" | "warn";
+  diff?: string;
+  diffTruncated?: boolean;
+  error?: string;
+  canOpenInCode?: boolean;
+};
+
+function describeTraceRow(record: HarnessRecord): TraceRowDescriptor {
+  const name = text(record.data.name);
+  const trace = asRecord(record.data.trace);
+  const result = asRecord(record.data.result);
+  const error = typeof result.error === "string" && result.error ? result.error : undefined;
+
+  if (name === "workspace_read" || name === "workspace_read_more" || name === "main_read") {
+    const filePath = text(trace.path) || text(result.path) || "file";
+    const startLine = numVal(trace.startLine) ?? numVal(result.startLine);
+    const endLine = numVal(trace.endLine) ?? numVal(result.endLine);
+    const offset = numVal(trace.offset);
+    const totalLines = numVal(trace.totalLines) ?? numVal(result.totalLines);
+    let meta = "";
+    if (startLine && endLine) meta = `#L${startLine}-${endLine}`;
+    else if (startLine) meta = `#L${startLine}`;
+    else if (offset && offset > 0) meta = `offset ${offset}`;
+    else if (totalLines) meta = `${totalLines} lines`;
+    return {
+      verb: name === "main_read" ? "Read main" : "Analyzed",
+      target: filePath,
+      filePath,
+      meta,
+      error,
+      canOpenInCode: true,
+    };
+  }
+  if (name === "workspace_list") {
+    const dirPath = text(trace.path) || ".";
+    const count = numVal(trace.entryCount) ?? (Array.isArray(result.entries) ? result.entries.length : undefined);
+    return {
+      verb: "Listed",
+      target: dirPath,
+      meta: count !== undefined ? `(${count} ${count === 1 ? "entry" : "entries"})` : undefined,
+      error,
+    };
+  }
+  if (name === "workspace_search") {
+    const query = text(trace.query);
+    const searchPath = text(trace.path);
+    const matches = numVal(trace.matchCount) ?? (Array.isArray(result.matches) ? result.matches.length : 0);
+    const scope = searchPath && searchPath !== "." ? searchPath : "workspace";
+    return {
+      verb: "Searched",
+      target: query ? `${scope} for "${query}"` : scope,
+      meta: `(${matches} ${matches === 1 ? "match" : "matches"})`,
+      error,
+    };
+  }
+  if (
+    name === "workspace_write" || name === "workspace_edit" || name === "workspace_delete"
+    || name === "workspace_rename" || name === "workspace_restore"
+  ) {
+    const filePath = text(trace.path) || text(result.path) || "file";
+    const destination = text(trace.destination) || text(result.destination);
+    const added = numVal(trace.addedLines);
+    const removed = numVal(trace.removedLines);
+    const diff = typeof trace.diff === "string" && trace.diff ? trace.diff : undefined;
+    const diffTruncated = trace.diffTruncated === true;
+    const verb = name === "workspace_delete"
+      ? "Deleted"
+      : name === "workspace_rename"
+      ? "Renamed"
+      : name === "workspace_restore"
+      ? "Restored"
+      : "Edited";
+    return {
+      verb,
+      target: destination ? `${filePath} → ${destination}` : filePath,
+      filePath: destination || filePath,
+      added,
+      removed,
+      diff,
+      diffTruncated,
+      error,
+      canOpenInCode: name !== "workspace_delete",
+    };
+  }
+  if (name === "todo_write") {
+    const completed = numVal(trace.completed) ?? numVal(result.completed) ?? 0;
+    const total = numVal(trace.total) ?? numVal(result.total) ?? 0;
+    return {
+      verb: "Updated",
+      target: "todos",
+      meta: `(${completed}/${total} done)`,
+      error,
+    };
+  }
+  if (name === "todo_read") {
+    const scope = text(trace.scope) || "self";
+    const completed = numVal(trace.completed) ?? numVal(result.completed);
+    const total = numVal(trace.total) ?? numVal(result.total);
+    return {
+      verb: "Checked",
+      target: scope === "all" ? "team todos" : "todos",
+      meta: completed !== undefined && total !== undefined ? `(${completed}/${total})` : undefined,
+      error,
+    };
+  }
+  if (name === "board_write") {
+    const channel = text(trace.channel) || "general";
+    const mentions = Array.isArray(trace.mentionedAgentIds)
+      ? trace.mentionedAgentIds.map(text).filter(Boolean)
+      : [];
+    const targetSuffix = mentions.length > 0 ? ` → ${mentions.slice(0, 3).map((id) => `@${id}`).join(", ")}` : "";
+    return {
+      verb: "Posted on",
+      target: `#${channel}${targetSuffix}`,
+      error,
+    };
+  }
+  if (name === "board_read") {
+    const count = Array.isArray(result.records) ? result.records.length : undefined;
+    return {
+      verb: "Read",
+      target: "board",
+      meta: count !== undefined ? `(${count} ${count === 1 ? "post" : "posts"})` : undefined,
+      error,
+    };
+  }
+  if (name === "git_commit" || name === "git_resolve") {
+    const sha = (text(trace.commit) || text(result.commit)).slice(0, 7);
+    const subject = text(trace.subject) || text(result.subject) || "changes";
+    const files = numVal(trace.changedFileCount);
+    return {
+      verb: name === "git_resolve" ? "Resolved" : "Committed",
+      target: subject.length > 56 ? `${subject.slice(0, 55)}…` : subject,
+      meta: [sha ? `(${sha})` : "", files ? `${files} ${files === 1 ? "file" : "files"}` : ""].filter(Boolean).join(" · "),
+      error,
+    };
+  }
+  if (name === "git_diff" || name === "submission_status") {
+    const files = numVal(trace.changedFileCount) ?? numVal(result.changedFileCount);
+    return {
+      verb: name === "git_diff" ? "Inspected" : "Checked",
+      target: name === "git_diff" ? (text(trace.path) || "git diff") : "submission status",
+      meta: files !== undefined ? `(${files} changed)` : undefined,
+      error,
+    };
+  }
+  if (name === "pr_open" || name === "pr_merge" || name === "pr_merge_confirmed" || name === "pr_review" || name === "pr_abandon") {
+    const prId = (text(trace.prId) || text(result.id)).slice(0, 8);
+    const sha = (text(trace.commit) || text(result.mergedCommit) || text(result.sourceCommit)).slice(0, 7);
+    const status = text(trace.status) || text(result.status);
+    if (name === "pr_merge" || name === "pr_merge_confirmed") {
+      return {
+        verb: "Merged PR",
+        target: `#${prId || "pr"} → main`,
+        meta: sha ? `(${sha})` : status || undefined,
+        statusTone: status === "merged" ? "ok" : status === "conflict" || status === "stale" ? "bad" : undefined,
+        error,
+      };
+    }
+    if (name === "pr_open") {
+      return {
+        verb: "Opened PR",
+        target: `#${prId || "pr"}`,
+        meta: sha ? `(${sha})` : undefined,
+        error,
+      };
+    }
+    if (name === "pr_review") {
+      return { verb: "Reviewed PR", target: `#${prId || "pr"}`, error };
+    }
+    return { verb: "Abandoned PR", target: `#${prId || "pr"}`, error };
+  }
+  if (name === "app_checks_run" || name === "public_check_run") {
+    const checkId = text(trace.checkId) || (name === "app_checks_run" ? "webapp_smoke" : "check");
+    const status = text(trace.status) || text(result.status);
+    const label = checkId === "webapp_smoke" ? "webapp smoke check" : checkId;
+    const statusTone: "ok" | "bad" | "warn" | undefined =
+      status === "passed" ? "ok" : status === "failed" || status === "timed_out" ? "bad" : status ? "warn" : undefined;
+    return {
+      verb: "Ran",
+      target: label,
+      meta: status ? `· ${status}` : undefined,
+      statusTone,
+      error,
+    };
+  }
+  if (name === "agent_idle") {
+    const summary = text(result.summary);
+    return {
+      verb: "Idle",
+      target: summary ? (summary.length > 64 ? `${summary.slice(0, 63)}…` : summary) : "Finished current turn",
+      statusTone: error ? "bad" : "ok",
+      error,
+    };
+  }
+  return {
+    verb: "Ran",
+    target: name.replaceAll("_", " "),
+    error,
+  };
+}
+
+function TraceToolRow({
+  record,
+  worktreeBranch,
+  inGroup = false,
+}: {
+  record: HarnessRecord;
+  worktreeBranch?: string;
+  inGroup?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const openCodeBranch = useContext(OpenCodeBranchContext);
+  const desc = useMemo(() => describeTraceRow(record), [record]);
+  const trace = asRecord(record.data.trace);
+  const result = asRecord(record.data.result);
+  const name = text(record.data.name);
+
+  const hasDelta = (desc.added !== undefined && desc.added > 0) || (desc.removed !== undefined && desc.removed > 0);
+  const matches = Array.isArray(result.matches) ? result.matches : [];
+  const entries = Array.isArray(result.entries) ? result.entries : [];
+  const readContent = typeof result.content === "string" ? result.content : "";
+  const checkDetail = typeof result.detail === "string" ? result.detail : typeof result.output === "string" ? result.output : "";
+  const boardPreview = text(trace.preview) || text(result.text);
+  const prDescription = text(trace.description) || text(result.description) || text(result.reason);
+  const taskRequests = Array.isArray(trace.taskRequests) ? trace.taskRequests : [];
+
+  return (
+    <div className={`${styles.traceRowWrap}${inGroup ? ` ${styles.traceRowGrouped}` : ""}`}>
+      <button
+        type="button"
+        className={styles.traceRowButton}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <span className={styles.traceVerb}>{desc.verb}</span>
+        {desc.filePath && <FileTypeBadge path={desc.filePath} compact />}
+        <span className={styles.traceTarget} title={desc.target}>{desc.target}</span>
+        {hasDelta && (
+          <span className={styles.traceDelta} aria-label={`${desc.added ?? 0} added, ${desc.removed ?? 0} removed`}>
+            (<span className={styles.diffStatAdd}>+{desc.added ?? 0}</span>{" "}
+            <span className={styles.diffStatDel}>-{desc.removed ?? 0}</span>)
+          </span>
+        )}
+        {desc.meta && (
+          <span className={styles.traceMeta} data-tone={desc.statusTone}>
+            {desc.meta}
+          </span>
+        )}
+        {desc.error && <span className={styles.traceErrorTag}>failed</span>}
+        <svg
+          className={`${styles.traceChevron}${expanded ? ` ${styles.traceChevronOpen}` : ""}`}
+          width="11"
+          height="11"
+          viewBox="0 0 12 12"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d="M4.25 2.75L7.5 6L4.25 9.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {expanded && (
+        <div className={styles.traceRowDetail}>
+          {desc.error && <p className={styles.traceErrorText} role="alert">{desc.error}</p>}
+          {desc.diff && (
+            <>
+              <DiffPreview patch={desc.diff} compact filePath={desc.filePath} />
+              {desc.diffTruncated && <p className={styles.traceSubtleNote}>Diff truncated to 8 KB preview.</p>}
+            </>
+          )}
+          {!desc.diff && (name === "workspace_write" || name === "workspace_edit" || name === "workspace_restore") && !desc.error && (
+            <p className={styles.traceSubtleNote}>No text diff changes recorded.</p>
+          )}
+          {(name === "workspace_read" || name === "workspace_read_more" || name === "main_read") && readContent && (
+            <pre className={styles.traceExcerpt}>
+              <code>{readContent.split("\n").slice(0, 14).join("\n")}{readContent.split("\n").length > 14 ? "\n…" : ""}</code>
+            </pre>
+          )}
+          {name === "workspace_search" && (
+            matches.length > 0 ? (
+              <ul className={styles.traceDetailList} role="list">
+                {matches.slice(0, 8).map((item, idx) => {
+                  const row = asRecord(item);
+                  return (
+                    <li key={idx}>
+                      <code>{text(row.path)}{numVal(row.line) ? `:${numVal(row.line)}` : ""}</code>
+                      {typeof row.excerpt === "string" && row.excerpt && <span>{row.excerpt.trim()}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : <p className={styles.traceSubtleNote}>No matching lines found.</p>
+          )}
+          {name === "workspace_list" && entries.length > 0 && (
+            <div className={styles.traceEntryChips}>
+              {entries.slice(0, 24).map((item, idx) => {
+                const row = asRecord(item);
+                return (
+                  <code key={idx}>{text(row.name)}{row.type === "directory" ? "/" : ""}</code>
+                );
+              })}
+              {entries.length > 24 && <span className={styles.traceSubtleNote}>+{entries.length - 24} more</span>}
+            </div>
+          )}
+          {name === "board_write" && boardPreview && (
+            <div className={styles.traceNoteBlock}>
+              <p>{boardPreview}</p>
+              {taskRequests.length > 0 && (
+                <ul className={styles.traceDetailList} role="list">
+                  {taskRequests.map((req, idx) => {
+                    const item = asRecord(req);
+                    return <li key={idx}><code>@{text(item.to)}</code><span>{text(item.task)}</span></li>;
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+          {(name === "app_checks_run" || name === "public_check_run") && checkDetail && (
+            <pre className={styles.traceExcerpt}><code>{checkDetail.slice(0, 1000)}</code></pre>
+          )}
+          {(name.startsWith("pr_") || name === "git_commit" || name === "git_resolve") && prDescription && (
+            <p className={styles.traceNoteText}>{prDescription}</p>
+          )}
+          {name === "agent_idle" && typeof result.summary === "string" && result.summary && (
+            <p className={styles.traceNoteText}>{result.summary}</p>
+          )}
+          <div className={styles.traceDetailFoot}>
+            <Timestamp value={record.createdAt} format="relative" />
+            {desc.canOpenInCode && desc.filePath && openCodeBranch && (
+              <button
+                type="button"
+                className={styles.traceOpenCodeBtn}
+                onClick={() => openCodeBranch(worktreeBranch || "main", desc.filePath)}
+              >
+                Open in Code
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CouncilAgentInspector({
+  snapshot,
+  agent,
+  usage,
+  usageLoaded,
+  usageError,
+  retryUsage,
+  select,
+  close,
+}: {
+  snapshot: HarnessSnapshot;
+  agent: Persona;
+  usage?: Usage;
+  usageLoaded: boolean;
+  usageError: string;
+  retryUsage: () => void;
+  select: (id: string) => void;
+  close: () => void;
+}) {
+  const openCodeBranch = useContext(OpenCodeBranchContext);
+  const worker = snapshot.workers.find(({ agentId }) => agentId === agent.id)!;
+  const status = experimentWorkerStatus(snapshot, worker, false);
+  const isWorking =
+    snapshot.status === "running"
+    && (worker.state === "running" || worker.state === "waiting_model" || worker.state === "waiting_lock");
+  const nowMs = useLiveSecondNow(isWorking);
+  const [sectionView, setSectionView] = useState<"trace" | "profile" | "usage">("trace");
+  const [todosOpen, setTodosOpen] = useState(true);
+  const [epochOpen, setEpochOpen] = useState(true);
+  const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
+
+  const toolFeed = useRecords(snapshot, "tool", agent.id, true);
+  const callFeed = useRecords(snapshot, "call", agent.id, true);
+  const activityFeed = useRecords(snapshot, "activity", agent.id, true);
+
+  const worktree = snapshot.experiment?.repository.worktrees.find((item) => item.agentId === agent.id);
+  const lane = worker.ownershipLane || ("ownershipLane" in agent ? agent.ownershipLane : undefined);
+  const todos = worker.todos ?? [];
+  const doneTodos = todos.filter((item) => item.status === "done").length;
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      close();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [close]);
+
+  let elapsedSeconds = 0;
+  if (isWorking) {
+    const startIso = worker.turnStartedAt || callFeed.records.at(-1)?.createdAt || toolFeed.records[0]?.createdAt || snapshot.updatedAt;
+    const startMs = Date.parse(startIso);
+    elapsedSeconds = Number.isFinite(startMs) && nowMs > 0 ? Math.max(1, Math.floor((nowMs - startMs) / 1000)) : 1;
+  } else {
+    const timestamps = [...callFeed.records, ...toolFeed.records, ...activityFeed.records]
+      .map((item) => Date.parse(item.createdAt))
+      .filter((ts) => Number.isFinite(ts));
+    if (timestamps.length >= 2) {
+      const spanSec = Math.round((Math.max(...timestamps) - Math.min(...timestamps)) / 1000);
+      if (spanSec > 0) elapsedSeconds = spanSec;
+    }
+    if (elapsedSeconds === 0 && usage && usage.totalLatencyMs > 0) {
+      elapsedSeconds = Math.max(1, Math.round(usage.totalLatencyMs / 1000));
+    }
+  }
+
+  const groups = useMemo(() => groupCouncilToolRecords(toolFeed.records), [toolFeed.records]);
+  const lastCollapsibleGroupId = useMemo(() => {
+    for (let i = groups.length - 1; i >= 0; i -= 1) {
+      if (groups[i].kind === "group") return groups[i].id;
+    }
+    return null;
+  }, [groups]);
+
+  const tokenText = formatCompactTokens(usage);
+  const callCount = usage?.callCount ?? worker.callsUsed;
+
+  return (
+    <section className={styles.councilInspector} aria-label={`${agent.name} inspector`}>
+      <div className={styles.councilInspectorTopbar}>
+        <button type="button" className={styles.councilBackBtn} onClick={close}>
+          <span aria-hidden="true">←</span> Council
+        </button>
+        <div className={styles.councilSwitcher} role="group" aria-label="Switch council agent">
+          {snapshot.agents.map((member) => {
+            const memberWorker = snapshot.workers.find((item) => item.agentId === member.id);
+            const memberWorking =
+              snapshot.status === "running"
+              && (memberWorker?.state === "running" || memberWorker?.state === "waiting_model" || memberWorker?.state === "waiting_lock");
+            const active = member.id === agent.id;
+            const shortName = member.name.split(" ")[0];
+            return (
+              <button
+                key={member.id}
+                type="button"
+                className={styles.councilSwitcherChip}
+                aria-pressed={active}
+                title={`${member.name}${member.role ? ` · ${member.role}` : ""}`}
+                onClick={() => select(member.id)}
+              >
+                <AgentAvatar agent={member} agents={snapshot.agents} size={18} working={memberWorking} />
+                <span>{shortName}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <header className={styles.councilHeader}>
+        <div className={styles.councilIdentity}>
+          <AgentAvatar agent={agent} agents={snapshot.agents} size={34} working={isWorking} />
+          <div className={styles.councilIdentityText}>
+            <div className={styles.councilNameRow}>
+              <h2>{agent.name}</h2>
+              {agent.role && agent.role !== agent.name && <span className={styles.councilRolePill}>{agent.role}</span>}
+            </div>
+            {lane && <p className={styles.councilLane}>{lane}</p>}
+          </div>
+        </div>
+        <div className={styles.councilMetaBar}>
+          <span className={styles.councilStatusBadge} data-tone={isWorking ? "working" : status.tone}>
+            <span className={styles.councilStatusDot} aria-hidden="true" />
+            {isWorking ? (
+              <span className={styles.councilShimmerText}>Working · {formatDuration(elapsedSeconds)}</span>
+            ) : (
+              <span>{status.label}</span>
+            )}
+          </span>
+          {(callCount > 0 || tokenText) && (
+            <span className={styles.councilMicroStat}>
+              {callCount > 0 ? `${callCount} ${callCount === 1 ? "call" : "calls"}` : ""}
+              {callCount > 0 && tokenText ? " · " : ""}
+              {tokenText}
+            </span>
+          )}
+          {worktree && openCodeBranch && (
+            <button
+              type="button"
+              className={styles.councilCodeBtn}
+              onClick={() => openCodeBranch(worktree.branch)}
+            >
+              View branch in Code
+            </button>
+          )}
+        </div>
+        <div className={styles.councilSubnav} role="tablist" aria-label="Agent inspector sections">
+          {(["trace", "profile", "usage"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={sectionView === item}
+              onClick={() => setSectionView(item)}
+            >
+              {item === "trace" ? "Trace" : item === "profile" ? "Profile" : "Usage"}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className={styles.councilInspectorBody}>
+        {sectionView === "trace" && (
+          <>
+            <section className={styles.councilTodoWidget} aria-label="Agent todos">
+              <button
+                type="button"
+                className={styles.councilSectionToggle}
+                aria-expanded={todosOpen}
+                onClick={() => setTodosOpen((open) => !open)}
+              >
+                <svg
+                  className={`${styles.traceChevron}${todosOpen ? ` ${styles.traceChevronOpen}` : ""}`}
+                  width="11"
+                  height="11"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M4.25 2.75L7.5 6L4.25 9.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span>Todos</span>
+                <span className={styles.councilTodoCount}>
+                  {doneTodos}/{todos.length}
+                </span>
+              </button>
+              {todosOpen && (
+                todos.length > 0 ? (
+                  <ul className={styles.councilTodoList} role="list">
+                    {todos.map((item) => (
+                      <li key={item.id} className={styles.councilTodoItem} data-status={item.status}>
+                        <span className={styles.councilTodoGlyph} aria-hidden="true">
+                          {item.status === "done" ? "✓" : item.status === "in_progress" ? "◐" : "○"}
+                        </span>
+                        <span className={styles.councilTodoContent}>{item.content}</span>
+                        {item.addedBy && (
+                          <span className={styles.councilTodoOrigin} data-origin={item.addedBy === "human" ? "human" : "peer"}>
+                            @{item.addedBy}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className={styles.councilEmptyNote}>No todos assigned yet.</p>
+                )
+              )}
+            </section>
+
+            <section className={styles.councilTraceSection} aria-label="Execution trace">
+              <button
+                type="button"
+                className={styles.councilEpochToggle}
+                aria-expanded={epochOpen}
+                onClick={() => setEpochOpen((open) => !open)}
+              >
+                <span className={isWorking ? styles.councilShimmerText : undefined}>
+                  {isWorking
+                    ? `Working for ${formatDuration(elapsedSeconds)}…`
+                    : elapsedSeconds > 0
+                    ? `Worked for ${formatDuration(elapsedSeconds)}`
+                    : toolFeed.records.length > 0
+                    ? `Worked (${toolFeed.records.length} ${toolFeed.records.length === 1 ? "step" : "steps"})`
+                    : "Execution trace"}
+                </span>
+                <svg
+                  className={`${styles.traceChevron}${epochOpen ? ` ${styles.traceChevronOpen}` : ""}`}
+                  width="11"
+                  height="11"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M4.25 2.75L7.5 6L4.25 9.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {toolFeed.records.length > 0 && (
+                  <span className={styles.councilStepCount}>
+                    {toolFeed.records.length} {toolFeed.records.length === 1 ? "step" : "steps"}
+                  </span>
+                )}
+              </button>
+
+              {toolFeed.error && (
+                <div className={styles.viewError}>
+                  <RecordError message={toolFeed.error} />
+                  <button type="button" onClick={toolFeed.retry}>Retry trace</button>
+                </div>
+              )}
+
+              {epochOpen && (
+                toolFeed.records.length > 0 ? (
+                  <div className={styles.councilTraceThread}>
+                    {groups.map((item) => {
+                      if (item.kind === "single") {
+                        return (
+                          <TraceToolRow
+                            key={item.id}
+                            record={item.record}
+                            worktreeBranch={worktree?.branch}
+                          />
+                        );
+                      }
+                      const isExpanded = item.id in groupOverrides
+                        ? groupOverrides[item.id]
+                        : item.id === lastCollapsibleGroupId;
+                      return (
+                        <div key={item.id} className={styles.traceGroup}>
+                          <button
+                            type="button"
+                            className={styles.traceGroupHeader}
+                            aria-expanded={isExpanded}
+                            onClick={() => setGroupOverrides((prev) => ({ ...prev, [item.id]: !isExpanded }))}
+                          >
+                            <span>{item.label}</span>
+                            <span className={styles.traceGroupCount}>{item.records.length}</span>
+                            <svg
+                              className={`${styles.traceChevron}${isExpanded ? ` ${styles.traceChevronOpen}` : ""}`}
+                              width="11"
+                              height="11"
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path d="M4.25 2.75L7.5 6L4.25 9.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          {isExpanded && (
+                            <div className={styles.traceGroupBody}>
+                              {item.records.map((rec) => (
+                                <TraceToolRow
+                                  key={rec.id}
+                                  record={rec}
+                                  worktreeBranch={worktree?.branch}
+                                  inGroup
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : !toolFeed.loaded ? (
+                  <p className={styles.councilEmptyNote} role="status">Loading trace…</p>
+                ) : (
+                  <p className={styles.councilEmptyNote}>
+                    {isWorking ? "Waiting for first tool call…" : "No tool activity recorded yet."}
+                  </p>
+                )
+              )}
+            </section>
+          </>
+        )}
+
+        {sectionView === "profile" && (
+          <div className={styles.councilSubpanel}>
+            <Profile agent={agent} showHeader={false} />
+          </div>
+        )}
+
+        {sectionView === "usage" && (
+          <div className={styles.councilSubpanel}>
+            {usageError && (
+              <div className={styles.viewError}>
+                <RecordError message={usageError} />
+                <button type="button" onClick={retryUsage}>Retry usage</button>
+              </div>
+            )}
+            {usage ? (
+              <>
+                <UsageOverview usage={usage} />
+                <UsageDetails usage={usage} scope="This agent" />
+              </>
+            ) : !usageError && (
+              <p role="status">{usageLoaded ? "No usage recorded for this agent." : "Loading usage…"}</p>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
 }
 
 function Scene({ snapshot, select }: { snapshot: HarnessSnapshot; select: (id: string) => void }) {
@@ -2565,6 +3740,8 @@ export type RunControls = {
   busy: boolean;
   act: (action: HarnessAction) => Promise<boolean>;
   leave: () => void;
+  selectedAgentId: string | null;
+  selectAgent: (id: string | null) => void;
 };
 export type SetupControls = {
   /** Show the agent category filter. Default true. */
@@ -2627,6 +3804,7 @@ export function LiveSession({ snapshot, receive, mode, leave, presentation }: { 
   const agent = snapshot.agents.find((a) => a.id === selected);
   const active = snapshot.status === "running" || snapshot.status === "reviewing";
   const experiment = snapshot.experiment;
+  const council = isCouncilSession(snapshot);
   const parts: WorkspaceParts = {
     heading: <div className={styles.sessionTitle}><div><p className={styles.eyebrow}>Session {snapshot.id.slice(0, 8)} · {snapshot.config.model}</p><h1>{snapshot.problem.title}</h1><p>{snapshot.status} · {snapshot.agents.length} agents · {snapshot.config.maxTurnsPerAgent} turns per agent</p></div><div className={styles.actions}>{snapshot.status === "ready" && <button disabled={busy} onClick={() => void act("start")}>Start session</button>}{active && <button disabled={busy} onClick={() => void act("pause")}>Pause</button>}{snapshot.status === "paused" && <button disabled={busy} onClick={() => void act("resume")}>Resume</button>}{!["completed", "stopped"].includes(snapshot.status) && !snapshot.endedEarly && <button disabled={busy} onClick={() => void act("stop")}>Stop and evaluate</button>}<button disabled={busy} onClick={() => { if (active) { void act("pause").then((ok) => { if (ok) leave(); }); } else leave(); }}>Back to setup</button></div></div>,
     error: <RecordError message={error || connectionError || (["judge_failed", "verify_failed"].includes(snapshot.status) ? "" : snapshot.error) || (!presentation?.workspace ? usageError : "")} />,
@@ -2637,13 +3815,36 @@ export function LiveSession({ snapshot, receive, mode, leave, presentation }: { 
     canvas: experiment ? <ExperimentSpecView snapshot={snapshot} /> : <BenchmarkCanvas snapshot={snapshot} />,
     changes: null,
     report: <Report snapshot={snapshot} />,
-    inspector: agent && <AgentInspector key={agent.id} snapshot={snapshot} agent={agent} usage={usage?.agents[agent.id]} usageLoaded={!!usage} usageError={usageError} retryUsage={retryUsage} close={() => setSelected(null)} />,
+    inspector: agent && (council ? (
+      <CouncilAgentInspector
+        key={agent.id}
+        snapshot={snapshot}
+        agent={agent}
+        usage={usage?.agents[agent.id]}
+        usageLoaded={!!usage}
+        usageError={usageError}
+        retryUsage={retryUsage}
+        select={setSelected}
+        close={() => setSelected(null)}
+      />
+    ) : (
+      <AgentInspector
+        key={agent.id}
+        snapshot={snapshot}
+        agent={agent}
+        usage={usage?.agents[agent.id]}
+        usageLoaded={!!usage}
+        usageError={usageError}
+        retryUsage={retryUsage}
+        close={() => setSelected(null)}
+      />
+    )),
   };
   if (presentation?.workspace) {
     return <AvatarStyleContext.Provider value={presentation.avatars ?? "portrait"}>
       {/* act only consults the command lock when a control invokes it. */}
       {/* eslint-disable-next-line react-hooks/refs */}
-      {presentation.workspace(parts, { snapshot, usage, usageError, retryUsage, busy, act, leave })}
+      {presentation.workspace(parts, { snapshot, usage, usageError, retryUsage, busy, act, leave, selectedAgentId: selected, selectAgent: setSelected })}
     </AvatarStyleContext.Provider>;
   }
   return <>{parts.heading}{parts.error}{parts.metrics}{parts.scene}{parts.roster}<div className={styles.workGrid}>{parts.board}{parts.canvas}</div>{parts.changes}{parts.report}{parts.inspector}</>;

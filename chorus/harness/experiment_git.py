@@ -837,6 +837,16 @@ class ExperimentGit:
             data = data[:_MAX_PREVIEW].rpartition(b"\n")[0]
         return RepositoryCommitDiff(patch=data.decode("utf-8", errors="replace"), truncated=truncated)
 
+    def commit_file_count(self, session_id: str, revision: str) -> int:
+        if not revision or not _OBJECT_ID.fullmatch(revision):
+            return 0
+        with self._locked(session_id) as session:
+            repo = session / "repository"
+            out = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--first-parent", revision, check=False)
+            if out.returncode != 0:
+                return 0
+            return sum(1 for line in out.stdout.splitlines() if line.strip())
+
     def runtime_snapshot(self, session_id: str, revision: str) -> bytes:
         """Export bounded regular blobs, without attributes, filters or Git metadata."""
         with self._locked(session_id) as session:

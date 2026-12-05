@@ -289,10 +289,17 @@ async def post_board(request: Request, sid: str, post: HumanBoardPost):
 
 
 PRIVATE_DURING_EXPERIMENT = {"summary", "conversation", "tool", "request", "output"}
+COUNCIL_LIVE_RECORDS = {"tool", "summary", "conversation", "output"}
 
 
 def visible(state, kind):
-    return state.experiment is None or kind not in PRIVATE_DURING_EXPERIMENT or state.status in {"completed", "killed", "idle"}
+    if state.experiment is None or kind not in PRIVATE_DURING_EXPERIMENT:
+        return True
+    if state.status in {"completed", "killed", "idle"}:
+        return True
+    if is_council(state) and kind in COUNCIL_LIVE_RECORDS and state.status in {"running", "paused"}:
+        return True
+    return False
 
 
 @router.get("/sessions/{sid}/records", response_model=RecordPage)
