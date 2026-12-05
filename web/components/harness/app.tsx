@@ -126,12 +126,17 @@ export function ChorusApp({ legacyCatalog }: { legacyCatalog: boolean }) {
   const experimentSetup = setup?.experiment ?? !legacyCatalog;
   return (
     <Shell
-      title={experimentSetup ? "New experiment" : "New session"}
+      title={experimentSetup ? "New session" : "New session"}
       experimentSetup={experimentSetup}
+      minimalHeader={experimentSetup}
       onNew={() => {
+        const prompt = document.getElementById("council-prompt");
+        if (prompt) {
+          prompt.focus();
+          return;
+        }
         const brief = document.getElementById("choose-problem");
         if (brief) brief.click();
-        else document.getElementById("problem-source")?.focus();
       }}
     >
       {error && (

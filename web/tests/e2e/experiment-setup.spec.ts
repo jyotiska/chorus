@@ -31,90 +31,156 @@ test("agent picker hides the two Qwen models", async ({ page }) => {
   await page.keyboard.press("Escape");
 });
 
-test("repository experiment defaults and explicit selections survive changes to the brief", async ({ page }) => {
+test("Prompt-First Home custom council drawer preserves explicit role selections across prompt and model edits", async ({ page }) => {
   await showLocalFixtures(page);
   await page.goto("/?experiment=1");
-  await expect(page.getByText("6 agents", { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Starter scaffolding" })).toHaveCount(0);
-  await expect(page.getByText("Plan → Build → Judge", { exact: true })).toHaveCount(0);
-  const team = page.getByRole("region", { name: "Experiment team" });
-  const selectedAgents = team.getByRole("list", { name: "Selected agents" });
+  await expect(page.getByRole("heading", { name: "Assemble a council. Build anything.", level: 1 })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Council: Auto/ })).toBeVisible();
+  await expect(page.getByRole("spinbutton", { name: "Turns per agent" })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: "Final judge" })).toHaveCount(0);
+
+  // Clicking Showcase Starter cards populates the prompt composer
+  const starters = page.getByRole("region", { name: "Starter prompts" });
+  await expect(starters.getByRole("button")).toHaveCount(4);
+  await starters.getByRole("button", { name: /Arcade Game/ }).click();
+  const prompt = page.getByRole("textbox", { name: "Prompt" });
+  await expect(prompt).toHaveValue(/neon asteroid-mining roguelite/);
+  await starters.getByRole("button", { name: /Pricing Simulator/ }).click();
+  await expect(prompt).toHaveValue(/B2B SaaS pricing/);
+  await starters.getByRole("button", { name: /Migration RFC/ }).click();
+  await expect(prompt).toHaveValue(/multi-tenant event streaming/);
+  await starters.getByRole("button", { name: /Retro Tracker/ }).click();
+  await expect(prompt).toHaveValue(/collaborative sprint retro/);
+
+  // Open the Council Studio drawer and switch to Customize team
+  await page.getByRole("button", { name: /Council: Auto/ }).click();
+  const panel = page.getByRole("region", { name: "Council configuration" });
+  await panel.getByRole("button", { name: "Customize team", exact: true }).click();
+  const selectedAgents = panel.getByRole("list", { name: "Selected agents" });
   const defaultNames = [
     "Front-end engineer", "Back-end engineer", "Technical architect",
     "Product manager", "Designer", "QA engineer",
   ];
-  await expect(selectedAgents.getByRole("listitem")).toHaveText(defaultNames);
-  const avatars = team.locator("img");
+  await expect(selectedAgents.getByRole("listitem")).toHaveCount(6);
+  for (const name of defaultNames) {
+    await expect(selectedAgents.getByRole("button", { name: `View ${name} profile` })).toBeVisible();
+  }
+  const avatars = panel.locator("img");
   await expect(avatars).toHaveCount(6);
   await expect.poll(() => avatars.evaluateAll((images) =>
     new Set(images.filter((image) => (image as HTMLImageElement).naturalWidth > 0)
-      .map((image) => image.getAttribute("src"))).size
+      .map((image) => image.getAttribute("src"))).size,
   )).toBe(6);
-  await expect(page.getByRole("spinbutton", { name: "Turns per agent" })).toHaveCount(0);
-  await expect(page.getByRole("checkbox", { name: "Final judge" })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Edit team" }).click();
-  await expect(page.getByRole("checkbox", { name: /^Select / })).toHaveCount(10);
-  await expect(page.getByRole("checkbox", { name: /^Select /, checked: true })).toHaveCount(6);
+  await panel.getByRole("button", { name: "Edit roles" }).click();
+  const rolesDialog = page.getByRole("dialog", { name: "Edit roles" });
+  await expect(rolesDialog.getByRole("checkbox", { name: /^Select / })).toHaveCount(10);
+  await expect(rolesDialog.getByRole("checkbox", { name: /^Select /, checked: true })).toHaveCount(6);
   for (const name of defaultNames) {
-    await expect(page.getByRole("checkbox", { name: `Select ${name}`, exact: true })).toBeChecked();
+    await expect(rolesDialog.getByRole("checkbox", { name: `Select ${name}`, exact: true })).toBeChecked();
   }
-  await expect(page.getByRole("checkbox", { name: /private adversary/ })).toHaveCount(0);
+  await expect(rolesDialog.getByRole("checkbox", { name: /private adversary/ })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "View General agent profile" }).click();
+  await rolesDialog.getByRole("button", { name: "View General agent profile" }).click();
   const general = page.getByRole("dialog", { name: "General agent profile" });
   await expect(general.getByText("No predefined persona")).toBeVisible();
   await expect(general.locator("dt")).toHaveCount(0);
   await general.getByRole("button", { name: "Close profile" }).click();
 
-  await page.getByRole("button", { name: "View Designer profile" }).click();
+  await rolesDialog.getByRole("button", { name: "View Designer profile" }).click();
   const designer = page.getByRole("dialog", { name: "Designer profile" });
   await expect(designer.locator("dt")).toHaveText(["Background", "Traits", "Strengths", "Weaknesses"]);
   await designer.getByRole("button", { name: "Close profile" }).click();
-  await page.getByRole("checkbox", { name: "Select Designer" }).uncheck();
-  await page.getByRole("checkbox", { name: "Select General agent" }).check();
-  await page.getByRole("button", { name: "Close Edit team" }).click();
-  const editedNames = [...defaultNames.filter((name) => name !== "Designer"), "General agent"];
-  await expect(selectedAgents.getByRole("listitem")).toHaveText(editedNames);
+  await rolesDialog.getByRole("checkbox", { name: "Select Designer" }).uncheck();
+  await rolesDialog.getByRole("checkbox", { name: "Select General agent" }).check();
+  await rolesDialog.getByRole("button", { name: "Close Edit roles" }).click();
+  await expect(selectedAgents.getByRole("button", { name: "View Designer profile" })).toHaveCount(0);
+  await expect(selectedAgents.getByRole("button", { name: "View General agent profile" })).toBeVisible();
 
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("listbox").getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
-  await page.getByRole("button", { name: "Choose brief: Build a to-do app like Todoist" }).click();
-  const problems = page.getByRole("dialog", { name: "Choose a brief" });
-  await expect(problems.locator(".problem-list button")).toHaveCount(5);
-  await problems.getByRole("button", { name: /Build a form-building app like Typeform/ }).click();
-  await expect(selectedAgents.getByRole("listitem")).toHaveText(editedNames);
-  await page.getByRole("button", { name: "Edit team" }).click();
-  await expect(page.getByRole("checkbox", { name: "Select Designer" })).not.toBeChecked();
-  await page.getByRole("button", { name: "Close Edit team" }).click();
+  await prompt.fill("Build a form-building app like Typeform with live conditional branching.");
+  await expect(selectedAgents.getByRole("button", { name: "View General agent profile" })).toBeVisible();
+  await expect(selectedAgents.getByRole("button", { name: "View Designer profile" })).toHaveCount(0);
 
   await page.route("**/api/chorus/v2/experiments", (route) =>
     route.fulfill({ status: 409, json: { code: "CONFLICT", error: "Setup test response", requestId: "setup-test" } }),
   );
   const launch = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/v2/experiments"));
-  await page.getByRole("button", { name: "Start experiment" }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   expect((await launch).postDataJSON()).toEqual({
-    problemId: "typeform",
+    problemId: "other",
+    customStatement: "Build a form-building app like Typeform with live conditional branching.",
     participantIds: ["frontend-engineer", "backend-engineer", "technical-architect", "product-manager", "qa-engineer", "general-agent"],
     model: "qwen3.5:4b-mlx",
+    mode: "council-v1",
   });
   await expect(page.getByRole("main").getByRole("alert")).toHaveText("Setup test response");
 });
 
-test("Generate replaces the roster using the selected Agent model and starts a council-v1 session", async ({ page, request }) => {
+test("Prompt-First Home 1-click Auto-Council launch via Cmd+Enter immediately starts building", async ({ page, request }) => {
   await showLocalFixtures(page);
   await page.goto("/?experiment=1");
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
+
+  const prompt = page.getByRole("textbox", { name: "Prompt" });
+  const brief = "Create an interactive museum exhibit guide with room maps.";
+  await prompt.fill(brief);
+  await expect(page.getByRole("button", { name: /Council: Auto/ })).toBeVisible();
+
+  const created = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/v2/experiments"));
+  await prompt.press("Control+Enter");
+  const runResponse = await created;
+  expect(runResponse.status()).toBe(201);
+  expect(runResponse.request().postDataJSON()).toEqual({
+    problemId: "other",
+    customStatement: brief,
+    model: "qwen3.5:4b-mlx",
+    mode: "council-v1",
+    autoGenerateTeam: true,
+  });
+  const run: HarnessSnapshot = await runResponse.json();
+  expect(run.engineVersion).toBe("council-v1");
+  expect(run.agents.length).toBeGreaterThanOrEqual(3);
+
+  // Immediately starts building and settles to idle with 40px studio header & segmented view switcher
+  await expect.poll(async () => (await (await request.get(`/api/chorus/v2/sessions/${run.id}`)).json()).status, { timeout: 30_000 }).toBe("idle");
+  await expect(page.getByText("Ready for follow-up", { exact: true })).toBeVisible();
+  await expect(page.getByText("HTML / Deliverables", { exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Experiment phase" })).toHaveCount(0);
+  const nav = page.getByRole("navigation", { name: "Session views" });
+  await expect(nav.getByRole("button", { name: /^Observatory/ })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("button", { name: "Preview", exact: true })).toBeVisible();
+  await expect(nav.getByRole("button", { name: "Code", exact: true })).toBeVisible();
+});
+
+test("Generate preview replaces the roster using the selected Agent model and starts a council-v1 session", async ({ page, request }) => {
+  await showLocalFixtures(page);
+  await page.goto("/?experiment=1");
+  await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
+  await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+
+  const prompt = page.getByRole("textbox", { name: "Prompt" });
+  await prompt.fill("Build a to-do app like Todoist with projects and keyboard triage.");
+  await page.getByRole("button", { name: /Council: Auto/ }).click();
+  const panel = page.getByRole("region", { name: "Council configuration" });
+  await panel.getByRole("button", { name: "Customize team", exact: true }).click();
+
   const generated = page.waitForResponse((response) => response.url().endsWith("/experiments/teams"));
-  await page.getByRole("button", { name: "Generate", exact: true }).click();
+  await panel.getByRole("button", { name: "Generate preview", exact: true }).click();
   const response = await generated;
   expect(response.status()).toBe(201);
-  expect(response.request().postDataJSON()).toEqual({ problemId: "todoist", model: "qwen3.5:4b-mlx" });
+  expect(response.request().postDataJSON()).toEqual({
+    problemId: "other",
+    customStatement: "Build a to-do app like Todoist with projects and keyboard triage.",
+    model: "qwen3.5:4b-mlx",
+  });
 
-  const selected = page.getByRole("list", { name: "Selected agents" });
+  const selected = panel.getByRole("list", { name: "Selected agents" });
   await expect(selected.getByRole("listitem")).toHaveCount(3);
   await selected.getByRole("button", { name: "View Mira profile" }).click();
   const profile = page.getByRole("dialog", { name: "Mira profile" });
@@ -123,9 +189,9 @@ test("Generate replaces the roster using the selected Agent model and starts a c
   await expect(profile.getByText("System prompt")).toBeVisible();
   await expect(profile.getByText(/As task workflow designer/)).toBeVisible();
   await profile.getByRole("button", { name: "Close profile" }).click();
-  await page.getByRole("button", { name: "Edit team" }).click();
+  await panel.getByRole("button", { name: "Edit roles" }).click();
   await page.getByRole("checkbox", { name: "Select General agent" }).check();
-  await page.getByRole("button", { name: "Close Edit team" }).click();
+  await page.getByRole("button", { name: "Close Edit roles" }).click();
   await expect(selected.getByRole("listitem")).toHaveCount(4);
   await expect.poll(() => selected.locator("img").evaluateAll((images) =>
     new Set(images.filter((image) => (image as HTMLImageElement).naturalWidth > 0)
@@ -133,7 +199,7 @@ test("Generate replaces the roster using the selected Agent model and starts a c
   )).toBe(4);
 
   const created = page.waitForResponse((run) => run.url().endsWith("/v2/experiments"));
-  await page.getByRole("button", { name: "Start experiment" }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   const runResponse = await created;
   expect(runResponse.status()).toBe(201);
   const run: HarnessSnapshot = await runResponse.json();
@@ -156,21 +222,23 @@ test("Generate replaces the roster using the selected Agent model and starts a c
   await expect(page.getByRole("region", { name: "Team generation" })).toBeVisible();
 });
 
-test("Other generates from the current brief and preserves the roster on failure and stale replies", async ({ page }) => {
+test("Council preview generates from the current prompt and preserves the roster on failure and stale replies", async ({ page }) => {
   await showLocalFixtures(page);
   await page.goto("/?experiment=1");
   const model = page.getByRole("combobox", { name: "Agent model", exact: true });
   await model.click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
-  await page.getByRole("button", { name: /Choose brief:/ }).click();
-  await page.getByRole("dialog", { name: "Choose a brief" }).getByRole("button", { name: /^Other/ }).click();
-  const generate = page.getByRole("button", { name: "Generate", exact: true });
-  const brief = page.getByRole("textbox", { name: "Problem statement" });
-  const selected = page.getByRole("list", { name: "Selected agents" });
+  await page.getByRole("button", { name: /Council: Auto/ }).click();
+  const panel = page.getByRole("region", { name: "Council configuration" });
+  await panel.getByRole("button", { name: "Customize team", exact: true }).click();
+
+  const generate = panel.getByRole("button", { name: "Generate preview", exact: true });
+  const brief = page.getByRole("textbox", { name: "Prompt" });
+  const selected = panel.getByRole("list", { name: "Selected agents" });
   await expect(generate).toBeDisabled();
   await brief.fill("Reject this fixture.");
   await generate.click();
-  await expect(page.getByRole("region", { name: "Experiment team" }).getByRole("alert")).toContainText("did not return a complete team");
+  await expect(panel.getByRole("alert")).toContainText("did not return a complete team");
   await expect(selected.getByRole("listitem")).toHaveCount(6);
 
   await brief.fill("Plan a low-walking visit to a museum.");
@@ -192,7 +260,7 @@ test("Other generates from the current brief and preserves the roster on failure
   expect((await initial).postDataJSON()).toEqual({
     problemId: "other", customStatement: await brief.inputValue(), model: "qwen3.5:4b-mlx",
   });
-  await expect(page.getByRole("button", { name: "Generating…" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "Generating…" })).toBeDisabled();
   await model.click();
   await page.getByRole("option", { name: "Qwen 3.5 0.8B MLX", exact: true }).click();
   await expect(generate).toBeEnabled();
@@ -210,62 +278,55 @@ test("Other generates from the current brief and preserves the roster on failure
   });
   await expect(selected.getByRole("button", { name: "View Rina profile" })).toBeVisible();
   await brief.fill("Plan a different trip.");
-  await expect(page.getByRole("button", { name: "Start experiment" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
 });
 
-test("Other runs a pasted custom brief in deliverables council-v1 mode without SPEC.md or Judge", async ({ page, request }) => {
+test("Custom prompt runs in deliverables council-v1 mode without SPEC.md or Judge", async ({ page, request }) => {
   await showLocalFixtures(page);
   const brief = "Write a workplace sitcom pilot called Printer Jam.\n\nMake the pilot a single HTML file and include character notes.";
   await page.goto("/?experiment=1");
-  async function chooseBrief(name: string | RegExp) {
-    await page.getByRole("button", { name: /Choose brief:/ }).click();
-    const picker = page.getByRole("dialog", { name: "Choose a brief" });
-    const option = picker.getByRole("button", { name });
-    await option.focus();
-    await option.press("Enter");
-  }
-  await page.getByRole("button", { name: "Edit team" }).click();
-  const team = page.getByRole("dialog", { name: "Edit team" });
+  await page.getByRole("button", { name: /Council: Auto/ }).click();
+  const panel = page.getByRole("region", { name: "Council configuration" });
+  await panel.getByRole("button", { name: "Customize team", exact: true }).click();
+  await panel.getByRole("button", { name: "Edit roles" }).click();
+  const team = page.getByRole("dialog", { name: "Edit roles" });
   const checkedAgents = team.getByRole("checkbox", { name: /^Select /, checked: true });
   while (await checkedAgents.count()) await checkedAgents.first().uncheck();
   await team.getByRole("checkbox", { name: "Select General agent" }).check();
-  await page.getByRole("button", { name: "Close Edit team" }).click();
+  await page.getByRole("button", { name: "Close Edit roles" }).click();
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
 
-  await chooseBrief(/^Other/);
-  const input = page.getByRole("textbox", { name: "Problem statement" });
-  const start = page.getByRole("button", { name: "Start experiment" });
-  await expect(input).toBeFocused();
+  const input = page.getByRole("textbox", { name: "Prompt" });
+  const start = page.getByRole("button", { name: "Start", exact: true });
   await expect(start).toBeDisabled();
-  await expect(page.getByText("UTF-8 bytes", { exact: false })).toHaveCount(0);
   await input.fill("é".repeat(6001));
-  const limitError = page.getByText("Shorten the problem statement to fit the limit.", { exact: true });
+  const limitError = page.getByText("Shorten the prompt to fit the limit.", { exact: true });
   await expect(limitError).toBeVisible();
   await expect(start).toBeDisabled();
   await input.fill(brief);
   await expect(limitError).toHaveCount(0);
-  await chooseBrief(/Build a task-tracking app like Linear/);
-  await expect(input).toHaveCount(0);
-  await chooseBrief(/^Other/);
-  await expect(input).toHaveValue(brief);
-  await expect(page.getByRole("list", { name: "Selected agents" }).getByRole("listitem")).toHaveText(["General agent"]);
-  await expect(page.locator(".setup-summary")).toContainText("Deliverables");
+  await expect(panel.getByRole("list", { name: "Selected agents" }).getByRole("listitem")).toHaveCount(1);
 
   const created = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/v2/experiments"));
   await start.click();
   const launch = await created;
   expect(launch.status()).toBe(201);
-  expect(launch.request().postDataJSON()).toEqual({ problemId: "other", customStatement: brief,
-    participantIds: ["general-agent"], model: "qwen3.5:4b-mlx" });
+  expect(launch.request().postDataJSON()).toEqual({
+    problemId: "other",
+    customStatement: brief,
+    participantIds: ["general-agent"],
+    model: "qwen3.5:4b-mlx",
+    mode: "council-v1",
+  });
   const run: HarnessSnapshot = await launch.json();
   expect(run.engineVersion).toBe("council-v1");
   expect(run.experiment?.workspaceMode).toBe("deliverables");
   await expect.poll(async () => (await (await request.get(`/api/chorus/v2/sessions/${run.id}`)).json()).status).toBe("idle");
   await expect(page.getByRole("button", { name: "SPEC.md", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Results", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Repository", exact: true }).click();
+  await page.getByRole("button", { name: "Code", exact: true }).click();
   const tree = page.getByRole("region", { name: "File tree" });
   await expect(tree.getByText("deliverables/", { exact: true })).toBeVisible();
   await expect(tree.getByText("frontend/", { exact: true })).toHaveCount(0);
@@ -278,39 +339,24 @@ test("Other runs a pasted custom brief in deliverables council-v1 mode without S
   await expect(page.getByRole("dialog", { name: "Problem statement" }).locator(".saved-statement")).toHaveJSProperty("textContent", brief);
 });
 
-test("the experiment setup stacks its sections and lays out related controls in columns", async ({ page }) => {
+test("the Prompt-First Home centers the composer hero and adapts starter cards from 2x2 to single column", async ({ page }) => {
   await showLocalFixtures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/?experiment=1");
 
-  const title = page.getByRole("heading", { name: "New experiment", level: 1 });
-  const source = page.getByRole("combobox", { name: "Problem source" });
-  const brief = page.getByRole("region", { name: "Brief", exact: true });
-  const team = page.getByRole("region", { name: "Experiment team" });
-  const agents = team.getByRole("list", { name: "Selected agents" }).getByRole("listitem");
-  const models = page.getByRole("region", { name: "Model", exact: true });
+  const title = page.getByRole("heading", { name: "Assemble a council. Build anything.", level: 1 });
+  const composer = page.locator(".studio-composer-card");
   const model = page.getByRole("combobox", { name: "Agent model", exact: true });
-  const summary = page.locator(".setup-summary");
-  const start = page.getByRole("button", { name: "Start experiment", exact: true });
+  const start = page.getByRole("button", { name: "Start", exact: true });
+  const cards = page.getByRole("region", { name: "Starter prompts" }).getByRole("button");
   await expect(page.locator(".experiment-setup")).toHaveCSS("color-scheme", "dark");
   await expect(title).toBeInViewport();
   await expect(start).toBeVisible();
   await expect(start).toBeDisabled();
   await expect(model).toContainText("DeepSeek V4.1 Flash 1017");
   await expect(model).toHaveAccessibleDescription(/Set JARVISLABS_API_KEY/);
-
-  await brief.getByRole("button").click();
-  await page.getByRole("button", { name: /Build a form-building app like Typeform/ }).click();
-  await expect(brief).toContainText("review submitted responses");
-  await team.getByRole("button", { name: "Edit team" }).click();
-  const editor = page.getByRole("dialog", { name: "Edit team" });
-  await expect(editor.getByRole("checkbox", { name: /^Select /, checked: false })).toHaveCount(4);
-  for (const name of ["Full-stack engineer", "Project manager", "Platform engineer", "General agent"]) {
-    await editor.getByRole("checkbox", { name: `Select ${name}`, exact: true }).check();
-  }
-  await editor.getByRole("button", { name: "Close Edit team" }).click();
-  await expect(agents).toHaveCount(10);
+  expect((await composer.boundingBox())!.width).toBeLessThanOrEqual(721);
 
   const options = page.getByRole("listbox");
   await model.click();
@@ -319,18 +365,10 @@ test("the experiment setup stacks its sections and lays out related controls in 
   await expect(model).toHaveAccessibleDescription(/Set CHORUS_API_KEY/);
   await expect(start).toBeDisabled();
 
-  for (const width of [390, 1280]) {
+  // Desktop 2x2 starter grid vs Mobile 1-column stack
+  for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 720 });
-    const bounds = await Promise.all([source, brief, team, models, summary, start].map((element) =>
-      element.evaluate((node) => {
-        const { top, bottom } = node.getBoundingClientRect();
-        return { top, bottom };
-      }),
-    ));
-    for (let index = 1; index < bounds.length; index++) {
-      expect(bounds[index].top).toBeGreaterThanOrEqual(bounds[index - 1].bottom);
-    }
-    const [first, second] = await agents.evaluateAll((nodes) =>
+    const [first, second] = await cards.evaluateAll((nodes) =>
       nodes.slice(0, 2).map((node) => {
         const { top, bottom, left, right } = node.getBoundingClientRect();
         return { top, bottom, left, right };
@@ -342,23 +380,14 @@ test("the experiment setup stacks its sections and lays out related controls in 
     } else {
       expect(second.top).toBeGreaterThanOrEqual(first.bottom);
     }
-    const summaryColumns = await summary.locator("dt").evaluateAll((nodes) => nodes.map((node) => {
-      const { top, left, right } = node.getBoundingClientRect();
-      return { title: node.textContent, top, left, right };
-    }));
-    expect(summaryColumns.map((column) => column.title)).toEqual(["Team", "Engine", "Workspace"]);
-    expect(summaryColumns[1].top).toBe(summaryColumns[0].top);
-    expect(summaryColumns[1].left).toBeGreaterThanOrEqual(summaryColumns[0].right);
-    expect(summaryColumns[2].top).toBe(summaryColumns[0].top);
-    expect(summaryColumns[2].left).toBeGreaterThanOrEqual(summaryColumns[1].right);
-    await start.scrollIntoViewIfNeeded();
-    await expect(start).toBeInViewport({ ratio: 1 });
   }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.screenshot({ path: "test-results/setup-experiment-warning.png" });
 
   await model.click();
   await options.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(options).toHaveCount(0);
+  await cards.first().click();
   await expect(start).toBeEnabled();
   await page.screenshot({ path: "test-results/setup-experiment-laptop.png" });
 });
@@ -518,7 +547,7 @@ test("the Repository keeps the tree beside committed files and agent diffs", asy
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(`/?session=${run.id}`);
-  const repositoryTab = page.getByRole("button", { name: "Repository", exact: true });
+  const repositoryTab = page.getByRole("button", { name: "Code", exact: true });
   await repositoryTab.click();
   const branch = page.getByRole("combobox", { name: "Branch" });
   const tree = page.getByRole("region", { name: "File tree" });
@@ -560,7 +589,7 @@ test("the Repository keeps the tree beside committed files and agent diffs", asy
   await expect(change).toHaveText(/QA engineer.*Check task titles/);
   await expect(patch.locator('[data-line="added"]')).toContainText(validation);
   await expect(patch).not.toContainText(taskLabel);
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await page.getByRole("button", { name: "Observatory", exact: true }).click();
   await repositoryTab.click();
   await expect(branch).toHaveText(`QA engineer · ${qa.branch}`);
   await expect(change).toHaveText(/QA engineer.*Check task titles/);
@@ -587,7 +616,7 @@ test("Markdown opens rendered and Raw keeps the original text and soft wraps", a
   git("commit", "--no-gpg-sign", "-m", "Add viewer fixtures");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/?session=${state.id}`);
-  await page.getByRole("button", { name: "Repository", exact: true }).click();
+  await page.getByRole("button", { name: "Code", exact: true }).click();
   const tree = page.getByRole("region", { name: "File tree" });
   const preview = page.getByRole("region", { name: "File preview" });
   await tree.getByText("frontend/", { exact: true }).click();
@@ -893,7 +922,8 @@ test("shows actionable starter errors through the validated client", async ({ pa
   await page.goto("/?experiment=1");
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("listbox").getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
-  await page.getByRole("button", { name: "Start experiment", exact: true }).click();
+  await page.getByRole("textbox", { name: "Prompt" }).fill("Build a collaborative retro board.");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByText("Starter frontend/backend directories are unavailable. Check CHORUS_EXPERIMENT_SCAFFOLD.", { exact: true })).toBeVisible();
 });
 
@@ -959,16 +989,11 @@ test.describe("200 percent desktop reflow", () => {
   });
 });
 
-test("DeepSWE preserves per-source drafts and previews a matched study while offline", async ({ page }) => {
+test("DeepSWE is accessible from Advanced options and previews a matched study while offline", async ({ page }) => {
   await page.goto("/?experiment=1");
-  await page.getByRole("button", { name: /Choose brief:/ }).click();
-  await page.getByRole("dialog", { name: "Choose a brief" }).getByRole("button", { name: /^Other/ }).click();
-  const draft = page.getByRole("textbox", { name: "Problem statement" });
-  await draft.fill("Keep this draft when switching sources.");
-
-  const source = page.getByRole("combobox", { name: "Problem source" });
-  await source.click();
-  await page.getByRole("option", { name: "DeepSWE", exact: true }).click();
+  await page.getByRole("button", { name: "Advanced options", exact: true }).click();
+  await page.getByRole("link", { name: "DeepSWE benchmark" }).click();
+  await expect(page).toHaveURL(/\/deepswe$/);
   const task = page.getByRole("region", { name: "Repository task" });
   const conditions = page.getByRole("region", { name: "Conditions", exact: true });
   const launch = page.getByRole("region", { name: "Launch", exact: true });
@@ -1007,12 +1032,6 @@ test("DeepSWE preserves per-source drafts and previews a matched study while off
   await profile.click();
   await page.getByRole("option", { name: "Back-end engineer", exact: true }).click();
   await expect(page.getByRole("button", { name: "Start campaign" })).toBeDisabled();
-
-  await source.click();
-  await page.getByRole("option", { name: "App or open-ended problem" }).click();
-  await expect(draft).toHaveValue("Keep this draft when switching sources.");
-  await source.click();
-  await page.getByRole("option", { name: "DeepSWE", exact: true }).click();
   await expect(guidance).toHaveText("Role only");
   await expect(profile).toHaveText("Back-end engineer");
   await page.setViewportSize({ width: 390, height: 720 });
@@ -1104,9 +1123,7 @@ test("DeepSWE launches the previewed campaign and reopens paired scores", async 
     return route.fulfill({ status: 201, json: report });
   });
   await page.route("**" + base + "/campaigns/*", route => route.fulfill({ json: report }));
-  await page.goto("/?experiment=1");
-  await page.getByRole("combobox", { name: "Problem source" }).click();
-  await page.getByRole("option", { name: "DeepSWE", exact: true }).click();
+  await page.goto("/deepswe");
   await page.getByRole("button", { name: "Use solo vs. team preset" }).click();
   const soloChecks = page.getByRole("region", { name: "Solo", exact: true }).getByRole("checkbox", { name: /public checks/ });
   await expect(soloChecks).not.toBeChecked();
@@ -1235,7 +1252,7 @@ test("council-v1 sticky Board composer, @ autocomplete, channel pills, and idle 
   await expect(board.getByText(/Updated per human direction:/)).toBeVisible();
 });
 
-test("council-v1 zero-Docker deliverables Browser preview, sandbox isolation, Markdown fallback, and live merge reload", async ({ page, request }) => {
+test("council-v1 Observatory | Split | Preview | Code, live Split iframe persistence, sandbox isolation, Markdown fallback, and live merge reload", async ({ page, request }) => {
   const createdResp = await request.post("/api/chorus/v2/experiments", {
     data: {
       problemId: "other",
@@ -1252,11 +1269,22 @@ test("council-v1 zero-Docker deliverables Browser preview, sandbox isolation, Ma
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(`/?session=${created.id}`);
 
-  // Browser is a first-class tab in Session views for council-v1
+  // 40px minimal studio header + segmented Observatory | Split | Preview | Code switcher
+  const header = page.locator(".council-shell .work-header");
+  expect((await header.boundingBox())!.height).toBeLessThanOrEqual(46);
+  await expect(page.getByText("HTML / Deliverables", { exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Experiment phase" })).toHaveCount(0);
+
   const nav = page.getByRole("navigation", { name: "Session views" });
-  const browserTab = nav.getByRole("button", { name: "Browser", exact: true });
-  await expect(browserTab).toBeVisible();
-  await browserTab.click();
+  const observatoryTab = nav.getByRole("button", { name: "Observatory", exact: true });
+  const splitTab = nav.getByRole("button", { name: "Split", exact: true });
+  const previewTab = nav.getByRole("button", { name: "Preview", exact: true });
+  const codeTab = nav.getByRole("button", { name: "Code", exact: true });
+  await expect(observatoryTab).toHaveAttribute("aria-current", "page");
+  await expect(splitTab).toBeVisible();
+  await expect(previewTab).toBeVisible();
+  await expect(codeTab).toBeVisible();
+  await previewTab.click();
 
   // Zero-Docker empty state before first deliverable lands (never shows Docker Compose block or Run button)
   const browserPane = page.getByRole("region", { name: "Browser workspace" });
@@ -1270,10 +1298,11 @@ test("council-v1 zero-Docker deliverables Browser preview, sandbox isolation, Ma
   });
   expect(startResp.status()).toBe(200);
 
-  // Auto-reload (enabled by default) immediately renders the iframe and displays "Updated on main"
+  // Auto-reload (enabled by default) immediately renders the iframe, lights up emerald ready dot, and displays "Updated on main"
   const iframe = browserPane.locator('iframe[title="Deliverable preview"]');
   await expect(iframe).toBeVisible({ timeout: 20000 });
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
+  await expect(previewTab.locator(".preview-ready-dot")).toBeVisible();
   await expect(browserPane.getByText("Updated on main", { exact: true })).toBeVisible();
 
   // Verify ES module + relative fetch("./data.json") + relative CSS + strict sandbox isolation inside iframe
@@ -1283,6 +1312,23 @@ test("council-v1 zero-Docker deliverables Browser preview, sandbox isolation, Ma
   await expect(frame.locator("#sandbox-status")).toHaveText("parent-blocked: true; api-blocked: true");
   const bg = await frame.locator("body").evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(bg).toBe("rgb(15, 23, 42)");
+
+  // Switch to Split view: Board + Sticky Composer on left AND Live Deliverable Preview mounted simultaneously on right without unmounting iframe
+  await frame.locator("body").evaluate((body) => { body.dataset.studioPersist = "alive"; });
+  await splitTab.click();
+  await expect(splitTab).toHaveAttribute("aria-current", "page");
+  const board = page.getByRole("region", { name: "Message board" });
+  await expect(board).toBeVisible();
+  await expect(iframe).toBeVisible();
+  const boardBox = (await board.boundingBox())!;
+  const previewBox = (await browserPane.boundingBox())!;
+  expect(boardBox.x).toBeLessThan(previewBox.x);
+  expect(await frame.locator("body").evaluate((body) => body.dataset.studioPersist)).toBe("alive");
+  await page.screenshot({ path: "test-results/studio-split-view.png" });
+
+  // Switch back to full-width Preview — iframe remains mounted with state intact
+  await previewTab.click();
+  expect(await frame.locator("body").evaluate((body) => body.dataset.studioPersist)).toBe("alive");
 
   // Desktop / Mobile viewport toggle
   const mobileBtn = browserPane.getByRole("button", { name: "Mobile", exact: true });
@@ -1300,8 +1346,8 @@ test("council-v1 zero-Docker deliverables Browser preview, sandbox isolation, Ma
   await expect(mdPreview.getByRole("heading", { name: "Mission Notes" })).toBeVisible();
   await expect(mdPreview.getByRole("cell", { name: "3.6 km/s" })).toBeVisible();
 
-  // Switch back to index.html and disable Auto-reload
-  await fileSelect.selectOption("deliverables/index.html");
+  // Back button navigates file history back to index.html cleanly
+  await browserPane.getByRole("button", { name: "Back", exact: true }).click();
   await expect(frame.getByRole("heading", { name: "Orbit Dossier v1" })).toBeVisible();
   const autoReloadBtn = browserPane.getByRole("button", { name: "Auto-reload", exact: true });
   await expect(autoReloadBtn).toHaveAttribute("aria-pressed", "true");
