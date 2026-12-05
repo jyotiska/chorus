@@ -14,6 +14,7 @@ import type { BoardChannel, ExperimentTasks, HarnessAction, HarnessCatalog, Harn
 import { ChorusClient } from "./client";
 import type { Snapshot as LegacySnapshot } from "./client";
 import { FileTypeBadge, RepositoryFileViewer, useHighlightedCodeLines } from "./repository-viewer";
+export { CouncilInteractionMap, type CouncilInteractionMapProps, type InteractionEdgeFilter } from "./interaction-map";
 import styles from "./harness-workspace.module.css";
 
 const client = new HarnessClient();
@@ -443,7 +444,18 @@ function useRecords(snapshot: HarnessSnapshot, kind: string, agent?: string, ena
     }
     void read().catch((error: unknown) => { if (active) setResult({ key, records: previous.records, error: error instanceof Error ? error.message : "Could not load records." }); });
     return () => { active = false; };
-  }, [snapshot.id, snapshot.revision, snapshot.sequence, kind, agent, enabled, attempt]);
+  }, [
+    snapshot.id,
+    snapshot.revision,
+    snapshot.sequence,
+    snapshot.boardCount,
+    snapshot.experiment?.repository.mainCommit,
+    snapshot.experiment?.frozen?.mainCommit,
+    kind,
+    agent,
+    enabled,
+    attempt,
+  ]);
   const retry = () => setAttempt((value) => value + 1);
   return result.key === currentKey
     ? { ...result, loaded: true, retry }
@@ -647,7 +659,7 @@ function PostToolCalls({ snapshot, record, since }: { snapshot: HarnessSnapshot;
 export const OpenCanvasContext = createContext<((opener: HTMLButtonElement) => void) | null>(null);
 export const OpenCodeBranchContext = createContext<((branch: string, path?: string) => void) | null>(null);
 
-type BoardChannelFilter = "all" | BoardChannel;
+export type BoardChannelFilter = "all" | BoardChannel;
 
 function recordChannel(record: HarnessRecord): BoardChannel {
   return record.data.channel === "build" ? "build" : "general";
@@ -1001,14 +1013,33 @@ function CouncilBoardComposer({
   );
 }
 
-function Board({ snapshot, select, followPosts, onSnapshot }: { followPosts?: boolean; snapshot: HarnessSnapshot; select: (id: string) => void; onSnapshot?: (next: HarnessSnapshot) => void }) {
-  const { records, error } = useRecords(snapshot, "board");
+function Board({
+  snapshot,
+  select,
+  followPosts,
+  onSnapshot,
+  externalRecords,
+  channelFilter: controlledChannelFilter,
+  onChannelFilterChange,
+}: {
+  followPosts?: boolean;
+  snapshot: HarnessSnapshot;
+  select: (id: string) => void;
+  onSnapshot?: (next: HarnessSnapshot) => void;
+  externalRecords?: { records: HarnessRecord[]; error: string };
+  channelFilter?: BoardChannelFilter;
+  onChannelFilterChange?: (next: BoardChannelFilter) => void;
+}) {
+  const internalRecords = useRecords(snapshot, "board", undefined, !externalRecords);
+  const { records, error } = externalRecords ?? internalRecords;
   const openCanvas = useContext(OpenCanvasContext);
   const council = isCouncilSession(snapshot);
   const toolsVisible = !!snapshot.experiment && !snapshot.experiment.deepswe && ["completed", "killed", "idle"].includes(snapshot.status);
   const feed = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<number | null>(null);
-  const [channelFilter, setChannelFilter] = useState<BoardChannelFilter>("all");
+  const [localChannelFilter, setLocalChannelFilter] = useState<BoardChannelFilter>("all");
+  const channelFilter = controlledChannelFilter ?? localChannelFilter;
+  const setChannelFilter = onChannelFilterChange ?? setLocalChannelFilter;
   const newest = [...records].sort((a, b) => b.sequence - a.sequence);
   const generalCount = council ? newest.filter((record) => recordChannel(record) === "general").length : 0;
   const buildCount = council ? newest.filter((record) => recordChannel(record) === "build").length : 0;
@@ -3742,6 +3773,10 @@ export type RunControls = {
   leave: () => void;
   selectedAgentId: string | null;
   selectAgent: (id: string | null) => void;
+  boardChannelFilter: BoardChannelFilter;
+  setBoardChannelFilter: (next: BoardChannelFilter) => void;
+  boardRecords: HarnessRecord[];
+  prRecords: HarnessRecord[];
 };
 export type SetupControls = {
   /** Show the agent category filter. Default true. */
@@ -3779,6 +3814,15 @@ export function LiveSession({ snapshot, receive, mode, leave, presentation }: { 
   const commandPending = useRef(false);
   const [connectionError, setConnectionError] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const [channelState, setChannelState] = useState<{ sid: string; channel: BoardChannelFilter }>({ sid: snapshot.id, channel: "all" });
+  const boardChannelFilter: BoardChannelFilter = channelState.sid === snapshot.id ? channelState.channel : "all";
+  const setBoardChannelFilter = useCallback(
+    (next: BoardChannelFilter) => setChannelState({ sid: snapshot.id, channel: next }),
+    [snapshot.id],
+  );
+  const council = isCouncilSession(snapshot);
+  const sharedBoardFeed = useRecords(snapshot, "board", undefined, council);
+  const sharedPrFeed = useRecords(snapshot, "pr", undefined, council);
   useEffect(() => client.subscribe(snapshot.id, -1, (next) => { setConnectionError(""); receive(next); }, setConnectionError), [snapshot.id, receive]); // latest revision is recovered on connect
   useEffect(() => {
     let active = true;
@@ -3804,14 +3848,23 @@ export function LiveSession({ snapshot, receive, mode, leave, presentation }: { 
   const agent = snapshot.agents.find((a) => a.id === selected);
   const active = snapshot.status === "running" || snapshot.status === "reviewing";
   const experiment = snapshot.experiment;
-  const council = isCouncilSession(snapshot);
   const parts: WorkspaceParts = {
     heading: <div className={styles.sessionTitle}><div><p className={styles.eyebrow}>Session {snapshot.id.slice(0, 8)} · {snapshot.config.model}</p><h1>{snapshot.problem.title}</h1><p>{snapshot.status} · {snapshot.agents.length} agents · {snapshot.config.maxTurnsPerAgent} turns per agent</p></div><div className={styles.actions}>{snapshot.status === "ready" && <button disabled={busy} onClick={() => void act("start")}>Start session</button>}{active && <button disabled={busy} onClick={() => void act("pause")}>Pause</button>}{snapshot.status === "paused" && <button disabled={busy} onClick={() => void act("resume")}>Resume</button>}{!["completed", "stopped"].includes(snapshot.status) && !snapshot.endedEarly && <button disabled={busy} onClick={() => void act("stop")}>Stop and evaluate</button>}<button disabled={busy} onClick={() => { if (active) { void act("pause").then((ok) => { if (ok) leave(); }); } else leave(); }}>Back to setup</button></div></div>,
     error: <RecordError message={error || connectionError || (["judge_failed", "verify_failed"].includes(snapshot.status) ? "" : snapshot.error) || (!presentation?.workspace ? usageError : "")} />,
     metrics: usage && <section className={styles.topMetrics} aria-label="Session totals"><p className={styles.eyebrow}>Participant totals · {snapshot.agents.length} agents</p><Metrics usage={usage.participants} /><div className={styles.costFooter}><span>Judge: {money(usage.judge.reportedCostUSD + usage.judge.estimatedCostUSD)}</span><span>Session: {money(usage.total.reportedCostUSD + usage.total.estimatedCostUSD)}{usage.total.estimatedCostUSD > 0 ? " including estimates" : ""}</span><span>Wall time: {(usage.wallTimeMs / 1000).toFixed(0)} s</span></div></section>,
     scene: presentation?.scene ? presentation.scene({ snapshot, select: setSelected, selected }) : mode === "nanoville" ? <Scene snapshot={snapshot} select={setSelected} /> : null,
     roster: <ParticipantsRoster snapshot={snapshot} select={setSelected} />,
-    board: <Board followPosts={presentation?.followPosts} snapshot={snapshot} select={setSelected} onSnapshot={receive} />,
+    board: (
+      <Board
+        followPosts={presentation?.followPosts}
+        snapshot={snapshot}
+        select={setSelected}
+        onSnapshot={receive}
+        externalRecords={council ? sharedBoardFeed : undefined}
+        channelFilter={council ? boardChannelFilter : undefined}
+        onChannelFilterChange={council ? setBoardChannelFilter : undefined}
+      />
+    ),
     canvas: experiment ? <ExperimentSpecView snapshot={snapshot} /> : <BenchmarkCanvas snapshot={snapshot} />,
     changes: null,
     report: <Report snapshot={snapshot} />,
@@ -3844,7 +3897,21 @@ export function LiveSession({ snapshot, receive, mode, leave, presentation }: { 
     return <AvatarStyleContext.Provider value={presentation.avatars ?? "portrait"}>
       {/* act only consults the command lock when a control invokes it. */}
       {/* eslint-disable-next-line react-hooks/refs */}
-      {presentation.workspace(parts, { snapshot, usage, usageError, retryUsage, busy, act, leave, selectedAgentId: selected, selectAgent: setSelected })}
+      {presentation.workspace(parts, {
+        snapshot,
+        usage,
+        usageError,
+        retryUsage,
+        busy,
+        act,
+        leave,
+        selectedAgentId: selected,
+        selectAgent: setSelected,
+        boardChannelFilter,
+        setBoardChannelFilter,
+        boardRecords: sharedBoardFeed.records,
+        prRecords: sharedPrFeed.records,
+      })}
     </AvatarStyleContext.Provider>;
   }
   return <>{parts.heading}{parts.error}{parts.metrics}{parts.scene}{parts.roster}<div className={styles.workGrid}>{parts.board}{parts.canvas}</div>{parts.changes}{parts.report}{parts.inspector}</>;

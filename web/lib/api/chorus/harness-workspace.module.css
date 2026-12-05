@@ -2478,3 +2478,644 @@
   background: rgba(255, 255, 255, 0.06);
   color: var(--ink-100, #ededf0);
 }
+
+/* ---- Milestone 6: Swarm Observatory Interaction Map ---- */
+.imapCard {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #0d0f12;
+  overflow: hidden;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+.imapCardCompact {
+  border-radius: 8px;
+}
+.imapCardCollapsed {
+  box-shadow: none;
+}
+
+.imapHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 38px;
+  padding: 6px 10px;
+  background: #12151a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.imapCardCollapsed .imapHeader {
+  border-bottom: 0;
+}
+
+.imapTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.imapCollapseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink-200, #9da4b0);
+  flex: none;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.imapCollapseBtn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-100, #ededf0);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.imapTitle {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-100, #ededf0);
+  white-space: nowrap;
+}
+.imapSummary {
+  font-size: 11.5px;
+  color: var(--ink-300, #7d8594);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imapControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.imapToolBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink-200, #9da4b0);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.imapToolBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-100, #ededf0);
+}
+.imapToolBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.imapToolBtnActive {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+.imapToolBtnActive:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+}
+.imapToolBtnReplay {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+.imapToolBtnReplay:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+
+.imapFilterGroup {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(9, 10, 12, 0.72);
+  gap: 2px;
+}
+.imapFilterBtn {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-300, #8a92a1);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 110ms ease, color 110ms ease;
+}
+.imapFilterBtn:hover {
+  color: var(--ink-100, #ededf0);
+}
+.imapFilterBtn[aria-pressed="true"] {
+  background: #232832;
+  color: var(--ink-100, #ededf0);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* Dot-grid obsidian canvas */
+.imapCanvas {
+  position: relative;
+  height: clamp(254px, 33vh, 332px);
+  width: 100%;
+  overflow: hidden;
+  background-color: #0d0f12;
+  background-image:
+    radial-gradient(circle at 82% 50%, rgba(16, 185, 129, 0.055), transparent 44%),
+    radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 100% 100%, 18px 18px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.imapCardCompact .imapCanvas {
+  height: 214px;
+}
+.imapCanvasDragging {
+  cursor: grabbing;
+}
+
+.imapStage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center center;
+  transition: transform 90ms ease-out;
+}
+.imapCanvasDragging .imapStage {
+  transition: none;
+}
+.imapSvg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.imapColumnHeaders text {
+  fill: rgba(157, 164, 176, 0.66);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.imapEdgeGroup {
+  cursor: pointer;
+  transition: opacity 160ms ease;
+  outline: none;
+}
+.imapEdgeGroup[data-dimmed="true"] {
+  opacity: 0.22;
+}
+.imapEdgeGroup:focus-visible rect {
+  stroke-width: 2;
+}
+.imapPillText {
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.imapParticle {
+  pointer-events: none;
+}
+
+.imapNodeGroup {
+  cursor: pointer;
+  transition: opacity 160ms ease;
+  outline: none;
+}
+.imapNodeGroup[data-dimmed="true"] {
+  opacity: 0.24;
+}
+.imapNodeLabel {
+  fill: #ededf0;
+  font-size: 11.5px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: #0d0f12;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.imapMainLabel {
+  font-family: var(--font-plex-mono, var(--font-geist-mono)), monospace;
+  font-size: 12px;
+  fill: #a7f3d0;
+}
+.imapNodeSub {
+  fill: #8c95a4;
+  font-size: 9.8px;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: #0d0f12;
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+@keyframes imapSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.imapHaloSpin {
+  animation: imapSpin 16s linear infinite;
+}
+.imapHaloSpinSlow {
+  animation: imapSpin 28s linear infinite;
+}
+
+/* Hover / focus popover card */
+.imapPopover {
+  position: absolute;
+  z-index: 12;
+  width: min(276px, calc(100% - 24px));
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(17, 20, 26, 0.96);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.62);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.imapPopHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.imapPopHead strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ededf0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.imapPopRole {
+  display: block;
+  font-size: 11px;
+  color: #8c95a4;
+}
+.imapPopMeta {
+  margin: 0;
+  font-size: 11px;
+  color: #9da4b0;
+  font-variant-numeric: tabular-nums;
+}
+.imapPopLane {
+  margin: 0;
+  font-size: 11px;
+  color: #a9b1be;
+  line-height: 1.4;
+}
+.imapPopBadge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+}
+.imapPopBadge[data-tone="mention"] {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+.imapPopBadge[data-tone="board"] {
+  border-color: rgba(59, 130, 246, 0.4);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+}
+.imapPopBadge[data-tone="pr_merged"] {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+}
+.imapPopBadge[data-tone="pr_open"] {
+  border-color: rgba(6, 182, 212, 0.42);
+  background: rgba(6, 182, 212, 0.14);
+  color: #67e8f9;
+}
+.imapPopBadge[data-tone="pr_refused"] {
+  border-color: rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.imapPopStatus {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.06);
+  color: #9da4b0;
+}
+.imapPopStatus[data-status="working"] {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+.imapPopStatus[data-status="failed"] {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+.imapPopStatus[data-status="blocked"] {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+.imapPopStatus[data-status="done"] {
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+}
+
+.imapPopStats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(9, 10, 12, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.imapPopStats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.imapPopStats small {
+  font-size: 10px;
+  color: #7c8494;
+}
+.imapPopStats strong {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #ededf0;
+}
+
+.imapPopList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.imapPopList li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #b7becb;
+  min-width: 0;
+}
+.imapPopList strong {
+  flex: none;
+  color: #ededf0;
+  font-weight: 600;
+}
+.imapPopList span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.imapPopDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  align-self: center;
+  background: #9da4b0;
+}
+.imapPopDot[data-tone="mention"] { background: #f59e0b; }
+.imapPopDot[data-tone="board"] { background: #3b82f6; }
+.imapPopDot[data-tone="pr_merged"] { background: #10b981; }
+.imapPopDot[data-tone="pr_open"] { background: #06b6d4; }
+.imapPopDot[data-tone="pr_refused"] { background: #ef4444; }
+.imapPopEmpty {
+  margin: 0;
+  font-size: 11px;
+  color: #7c8494;
+}
+.imapPopHint {
+  margin: 2px 0 0;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10.5px;
+  color: #7d8594;
+}
+
+/* Live Event Ticker (bottom-left) */
+.imapTicker {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 6;
+  max-width: min(56%, 460px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 10px 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(13, 15, 18, 0.88);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+  color: #cfd5df;
+  pointer-events: none;
+}
+.imapCardCompact .imapTicker {
+  max-width: calc(100% - 196px);
+}
+.imapTickerBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #9da4b0;
+}
+.imapTickerBadge[data-mode="live"] {
+  color: #6ee7b7;
+}
+.imapTickerBadge[data-mode="replay"] {
+  color: #fcd34d;
+}
+.imapTickerDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #6f7785;
+}
+.imapTickerBadge[data-mode="live"] .imapTickerDot {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+  animation: imapPulse 2s ease-in-out infinite;
+}
+.imapTickerBadge[data-mode="replay"] .imapTickerDot {
+  background: #f59e0b;
+}
+@keyframes imapPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.imapTickerText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.imapTickerProgress {
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  flex: none;
+}
+.imapTickerProgress > span {
+  display: block;
+  height: 100%;
+  background: #f59e0b;
+  border-radius: 999px;
+  transition: width 180ms ease;
+}
+
+/* Viewport zoom controls (bottom-right) */
+.imapZoomBar {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(13, 15, 18, 0.88);
+  backdrop-filter: blur(8px);
+}
+.imapZoomBar button {
+  height: 20px;
+  min-width: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #b5bcc9;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 110ms ease, color 110ms ease;
+}
+.imapZoomBar button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ededf0;
+}
+.imapZoomBar button:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+.imapZoomReadout {
+  min-width: 38px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #9da4b0;
+}
+.imapResetBtn {
+  font-size: 11px !important;
+  padding: 0 7px !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.07) !important;
+  border-radius: 0 4px 4px 0 !important;
+}
+
+/* Footer Legend Bar */
+.imapLegend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  min-height: 30px;
+  padding: 5px 12px;
+  background: #101318;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  color: #8c95a4;
+}
+.imapLegendItems {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.imapLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.imapSwatch {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid currentColor;
+  border-radius: 1px;
+}
+.imapSwatch[data-tone="mention"] { border-top-color: #f59e0b; }
+.imapSwatch[data-tone="board"] { border-top-color: #3b82f6; }
+.imapSwatch[data-tone="pr_merged"] { border-top-color: #10b981; }
+.imapSwatch[data-tone="pr_open"] {
+  border-top-style: dashed;
+  border-top-color: #06b6d4;
+}
+.imapSwatch[data-tone="pr_refused"] { border-top-color: #ef4444; }
+.imapLegendHint {
+  font-size: 11px;
+  color: #6f7785;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .imapHaloSpin,
+  .imapHaloSpinSlow,
+  .imapTickerBadge[data-mode="live"] .imapTickerDot {
+    animation: none;
+  }
+  .imapStage,
+  .imapEdgeGroup,
+  .imapNodeGroup {
+    transition: none;
+  }
+}
