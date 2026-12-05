@@ -3804,3 +3804,18 @@
   transform: translateY(-1px) scale(1.06);
   z-index: 2;
 }
+
+/* ---- Milestone 6: Interaction Map placement in Observatory & Split ---- */
+.studio-observatory-map {
+  flex: none;
+  padding: 10px var(--space-16) 2px;
+}
+.studio-split-map {
+  flex: none;
+  margin-bottom: 8px;
+}
+@media (max-width: 640px) {
+  .studio-observatory-map {
+    padding: 8px 10px 0;
+  }
+}

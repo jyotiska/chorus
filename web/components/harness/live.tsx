@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   AgentAvatar,
+  CouncilInteractionMap,
   SessionUsageView,
   ExperimentRepositoryView,
   OpenCanvasContext,
@@ -64,7 +65,21 @@ export function LiveWorkspace({
   controls: RunControls;
   initialError: string;
 }) {
-  const { snapshot, usage, usageError, retryUsage, act, busy, leave, selectedAgentId, selectAgent } = controls;
+  const {
+    snapshot,
+    usage,
+    usageError,
+    retryUsage,
+    act,
+    busy,
+    leave,
+    selectedAgentId,
+    selectAgent,
+    boardChannelFilter,
+    setBoardChannelFilter,
+    boardRecords,
+    prRecords,
+  } = controls;
   const experiment = snapshot.experiment;
   const deepswe = experiment?.deepswe;
   const council = isCouncilSession(snapshot);
@@ -491,40 +506,74 @@ export function LiveWorkspace({
           {notice}
         </p>
       )}
+      {council && effectiveTab === "Board" && (
+        <div className="studio-observatory-map">
+          <CouncilInteractionMap
+            key={`observatory-${snapshot.id}`}
+            snapshot={snapshot}
+            usage={usage}
+            boardRecords={boardRecords}
+            prRecords={prRecords}
+            selectedAgentId={selectedAgentId}
+            activeChannelFilter={boardChannelFilter}
+            onSelectAgent={(id) => selectAgent(id)}
+            onSelectChannel={(channel) => setBoardChannelFilter(channel)}
+            onOpenMainCode={() => openCodeBranch("main")}
+          />
+        </div>
+      )}
       <div ref={panes} className={panesClass} style={panesStyle}>
         <div className="board-pane" hidden={!showBoard}>
           {inSplit && (
-            <div className="studio-council-strip" aria-label="Council roster strip">
-              <div className="studio-strip-avatars">
-                {snapshot.agents.map((agent) => {
-                  const worker = snapshot.workers.find((item) => item.agentId === agent.id);
-                  const working = worker?.state === "running" || worker?.state === "waiting_model" || worker?.state === "waiting_lock";
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      className="studio-strip-avatar-btn"
-                      aria-label={`Inspect ${agent.name}`}
-                      title={`${agent.name}${agent.role ? ` · ${agent.role}` : ""}`}
-                      onClick={() => selectAgent(agent.id)}
-                    >
-                      <AgentAvatar agent={agent} agents={snapshot.agents} size={22} working={working} />
-                    </button>
-                  );
-                })}
+            <>
+              <div className="studio-council-strip" aria-label="Council roster strip">
+                <div className="studio-strip-avatars">
+                  {snapshot.agents.map((agent) => {
+                    const worker = snapshot.workers.find((item) => item.agentId === agent.id);
+                    const working = worker?.state === "running" || worker?.state === "waiting_model" || worker?.state === "waiting_lock";
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        className="studio-strip-avatar-btn"
+                        aria-label={`Inspect ${agent.name}`}
+                        title={`${agent.name}${agent.role ? ` · ${agent.role}` : ""}`}
+                        onClick={() => selectAgent(agent.id)}
+                      >
+                        <AgentAvatar agent={agent} agents={snapshot.agents} size={22} working={working} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="studio-strip-meta">
+                  {snapshot.agents.length} {snapshot.agents.length === 1 ? "agent" : "agents"}
+                  {workingCount > 0 ? ` · ${workingCount} working` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="studio-strip-btn"
+                  onClick={() => setDrawer("Participants")}
+                >
+                  Council
+                </button>
               </div>
-              <span className="studio-strip-meta">
-                {snapshot.agents.length} {snapshot.agents.length === 1 ? "agent" : "agents"}
-                {workingCount > 0 ? ` · ${workingCount} working` : ""}
-              </span>
-              <button
-                type="button"
-                className="studio-strip-btn"
-                onClick={() => setDrawer("Participants")}
-              >
-                Council
-              </button>
-            </div>
+              <div className="studio-split-map">
+                <CouncilInteractionMap
+                  key={`split-${snapshot.id}`}
+                  snapshot={snapshot}
+                  usage={usage}
+                  boardRecords={boardRecords}
+                  prRecords={prRecords}
+                  selectedAgentId={selectedAgentId}
+                  activeChannelFilter={boardChannelFilter}
+                  onSelectAgent={(id) => selectAgent(id)}
+                  onSelectChannel={(channel) => setBoardChannelFilter(channel)}
+                  onOpenMainCode={() => openCodeBranch("main")}
+                  compact
+                  defaultCollapsed
+                />
+              </div>
+            </>
           )}
           <OpenCanvasContext.Provider
             value={
