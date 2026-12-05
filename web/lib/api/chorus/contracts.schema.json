@@ -1922,7 +1922,6 @@
             "type": "string"
           },
           "maxItems": 15,
-          "minItems": 1,
           "title": "Participantids",
           "type": "array"
         },
@@ -1988,6 +1987,36 @@
           ],
           "default": null,
           "title": "Publicchecks"
+        },
+        "mode": {
+          "default": "council-v1",
+          "enum": [
+            "council-v1",
+            "experiment"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "workspaceMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "deliverables",
+                "webapp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspacemode"
+        },
+        "autoGenerateTeam": {
+          "default": false,
+          "title": "Autogenerateteam",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1996,7 +2025,8 @@
         "participantIds",
         "model",
         "judgeModel",
-        "teamGenerationId"
+        "teamGenerationId",
+        "mode"
       ],
       "title": "ExperimentConfig",
       "type": "object"
@@ -2184,7 +2214,8 @@
           "enum": [
             "application-v1",
             "deliverable-v1",
-            "deepswe-v1"
+            "deepswe-v1",
+            "council-v1"
           ],
           "title": "Rubric",
           "type": "string"
@@ -2239,6 +2270,34 @@
           },
           "title": "Buildapplicationchecks",
           "type": "array"
+        },
+        "workspaceMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "deliverables",
+                "webapp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspacemode"
+        },
+        "entryPath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypath"
         }
       },
       "required": [
@@ -2275,6 +2334,25 @@
         "total": {
           "title": "Total",
           "type": "integer"
+        },
+        "todos": {
+          "items": {
+            "$ref": "#/$defs/TodoItem"
+          },
+          "title": "Todos",
+          "type": "array"
+        },
+        "ownershipLane": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ownershiplane"
         }
       },
       "required": [
@@ -2658,6 +2736,25 @@
         "systemPrompt": {
           "title": "Systemprompt",
           "type": "string"
+        },
+        "ownershipLane": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ownershiplane"
+        },
+        "initialTodos": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Initialtodos",
+          "type": "array"
         }
       },
       "required": [
@@ -3105,6 +3202,7 @@
           "enum": [
             "ready",
             "running",
+            "idle",
             "reviewing",
             "paused",
             "completed",
@@ -4389,6 +4487,34 @@
           "minItems": 3,
           "title": "Agents",
           "type": "array"
+        },
+        "workspaceMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "deliverables",
+                "webapp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspacemode"
+        },
+        "entryPath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypath"
         }
       },
       "required": [
@@ -4442,6 +4568,53 @@
         "url"
       ],
       "title": "TerminalTicket",
+      "type": "object"
+    },
+    "TodoItem": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "status": {
+          "default": "pending",
+          "enum": [
+            "pending",
+            "in_progress",
+            "done"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "addedBy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Addedby"
+        }
+      },
+      "required": [
+        "id",
+        "content",
+        "status",
+        "addedBy"
+      ],
+      "title": "TodoItem",
       "type": "object"
     },
     "TokenUsage": {
@@ -4841,6 +5014,7 @@
             "waiting_model",
             "waiting_lock",
             "paused",
+            "idle",
             "finished",
             "capped",
             "failed"
@@ -4987,6 +5161,25 @@
           "minimum": 0,
           "title": "Boarddeliveredthrough",
           "type": "integer"
+        },
+        "ownershipLane": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ownershiplane"
+        },
+        "todos": {
+          "items": {
+            "$ref": "#/$defs/TodoItem"
+          },
+          "title": "Todos",
+          "type": "array"
         }
       },
       "required": [

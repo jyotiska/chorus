@@ -23,6 +23,7 @@ import {
   SessionUsageView,
   ExperimentRepositoryView,
   OpenCanvasContext,
+  isCouncilSession,
   type WorkspaceParts,
   type RunControls,
 } from "@/lib/api/chorus/harness-workspace";
@@ -59,11 +60,13 @@ export function LiveWorkspace({
   const { snapshot, usage, usageError, retryUsage, act, busy, leave } = controls;
   const experiment = snapshot.experiment;
   const deepswe = experiment?.deepswe;
+  const council = isCouncilSession(snapshot);
   const documentName = experiment ? "SPEC.md" : "Canvas";
   const finished =
-    ["completed", "stopped", "killed", "judge_failed", "verify_failed"].includes(snapshot.status);
+    !council && ["completed", "stopped", "killed", "judge_failed", "verify_failed"].includes(snapshot.status);
   let outcome = "Run finished";
-  if (snapshot.status === "killed") outcome = "Killed";
+  if (snapshot.status === "idle") outcome = "Idle";
+  else if (snapshot.status === "killed") outcome = "Killed";
   else if (snapshot.status === "judge_failed") outcome = "Judge failed";
   else if (snapshot.status === "verify_failed") outcome = "Ungraded";
   else if (deepswe?.result) outcome = deepswe.result.reward === 1 ? "Passed" : "Failed";
@@ -74,8 +77,8 @@ export function LiveWorkspace({
   const canPauseExperiment = snapshot.status === "running" && !deepswe &&
     (experiment?.phase === "plan" || experiment?.phase === "build");
   const canKill = experiment &&
-    (active || ["paused", "judge_failed", "verify_failed"].includes(snapshot.status));
-  const [tab, setTab] = useState<Tab>(() => (finished ? "Results" : "Board"));
+    (active || ["idle", "paused", "judge_failed", "verify_failed"].includes(snapshot.status));
+  const [tab, setTab] = useState<Tab>(() => (finished && !council ? "Results" : "Board"));
   const [repositoryOpened, setRepositoryOpened] = useState(false);
   const [runtimeOpened, setRuntimeOpened] = useState(false);
   const [terminalOpened, setTerminalOpened] = useState(false);
@@ -94,8 +97,10 @@ export function LiveWorkspace({
   );
   const [sideTab, setSideTab] = useState<SideTab>(() => {
     const saved = typeof window === "undefined" ? null : localStorage.getItem(sideTabKey);
+    if (council) return saved === "Usage" ? "Usage" : "Participants";
     return saved === "Participants" || saved === "Usage" ? saved : "Canvas";
   });
+  const effectiveSideTab: SideTab = council && sideTab === "Canvas" ? "Participants" : sideTab;
   useEffect(() => {
     if (!panes.current) return;
     const observer = new ResizeObserver(([entry]) =>
@@ -131,9 +136,9 @@ export function LiveWorkspace({
   };
   const mainTabs: { id: Tab; label: string; icon: ReactNode; count?: number }[] = [
     { id: "Board", label: "Board", icon: <MessagesSquare />, count: snapshot.boardCount },
-    ...(!sideVisible ? [{ id: "Canvas" as Tab, label: documentName, icon: <FileText /> }] : []),
+    ...(!council && !sideVisible ? [{ id: "Canvas" as Tab, label: documentName, icon: <FileText /> }] : []),
     ...(experiment ? [{ id: "Repository" as Tab, label: "Repository", icon: <GitBranch /> }] : []),
-    { id: "Results", label: "Results", icon: <CheckCheck /> },
+    ...(!council ? [{ id: "Results" as Tab, label: "Results", icon: <CheckCheck /> }] : []),
   ];
   const mod = modKey();
   const viewKey = (index: number) => (mod === "⌘" ? ["⌃", String(index + 1)] : ["Alt", String(index + 1)]);
@@ -232,7 +237,7 @@ export function LiveWorkspace({
               Model <code>{snapshot.config.model}</code>
             </DropdownMenuLabel>
             <DropdownMenuItem onClick={() => void copy()}><LinkIcon /> Copy session link</DropdownMenuItem>
-            {(experiment?.rubric === "deliverable-v1" || deepswe) && (
+            {(council || experiment?.rubric === "deliverable-v1" || deepswe) && (
               <DropdownMenuItem onClick={() => setDrawer("Problem statement")}><FileText /> View problem statement</DropdownMenuItem>
             )}
             {!experiment && !finished && !snapshot.endedEarly && (
@@ -258,7 +263,7 @@ export function LiveWorkspace({
     { id: "copy", group: "Run", label: "Copy session link", icon: <LinkIcon />, run: () => void copy() },
     ...(canKill ? [{ id: "kill", group: "Run", label: "Kill experiment…", icon: <CircleStop />, danger: true, disabled: busy, run: () => killDialog.current?.showModal() }] : []),
     ...mainTabs.map((item, index) => ({ id: `view-${item.id}`, group: "Views", label: item.label, icon: item.icon, keys: viewKey(index), hint: item.id === "Results" && finished ? outcome : undefined, run: view(item.id) })),
-    ...(sideVisible ? [{ id: "view-canvas", group: "Views", label: `${documentName} in side pane`, icon: <FileText />, run: () => showSideTab("Canvas") }] : []),
+    ...(!council && sideVisible ? [{ id: "view-canvas", group: "Views", label: `${documentName} in side pane`, icon: <FileText />, run: () => showSideTab("Canvas") }] : []),
     ...(experiment && !deepswe ? [
       { id: "view-browser", group: "Views", label: "Browser", icon: <Globe />, run: view("Browser") },
       { id: "view-terminal", group: "Views", label: "Terminal", icon: <Terminal />, run: view("Terminal") },
@@ -268,7 +273,7 @@ export function LiveWorkspace({
     { id: "usage", group: "Views", label: "Usage", icon: <Gauge />, run: () => inspect("Usage") },
   ];
   const sideTabs: { id: SideTab; label: string; icon: ReactNode; count?: number }[] = [
-    { id: "Canvas", label: documentName, icon: <FileText /> },
+    ...(!council ? [{ id: "Canvas" as SideTab, label: documentName, icon: <FileText /> }] : []),
     { id: "Participants", label: "Participants", icon: <Users />, count: snapshot.agents.length },
     { id: "Usage", label: "Usage", icon: <Gauge /> },
   ];
@@ -367,33 +372,37 @@ export function LiveWorkspace({
           </OpenCanvasContext.Provider>
         </div>
         {/* One SPEC.md container for both places, so its view and open changes survive moving between them. */}
-        <div className={`canvas-pane spec-pane${sideVisible ? " in-side" : ""}`}
-          hidden={!(tab === "Canvas" || (sideVisible && sideTab === "Canvas"))}>
-          {tab === "Canvas" && (
-            <div className="pane-tools">
-              <button
-                onClick={() => {
-                  setTab("Board");
-                  const opener = canvasOpener.current;
-                  canvasOpener.current = null;
-                  requestAnimationFrame(() =>
-                    (opener?.isConnected ? opener : boardButton.current)?.focus(
-                      { preventScroll: true },
-                    ),
-                  );
-                }}
-              >
-                <BookOpen />
-                Back to board
-              </button>
-            </div>
-          )}
-          {parts.canvas}
-          {parts.changes}
-        </div>
-        <div className="report-pane" hidden={tab !== "Results"}>
-          {parts.report}
-        </div>
+        {!council && (
+          <div className={`canvas-pane spec-pane${sideVisible ? " in-side" : ""}`}
+            hidden={!(tab === "Canvas" || (sideVisible && effectiveSideTab === "Canvas"))}>
+            {tab === "Canvas" && (
+              <div className="pane-tools">
+                <button
+                  onClick={() => {
+                    setTab("Board");
+                    const opener = canvasOpener.current;
+                    canvasOpener.current = null;
+                    requestAnimationFrame(() =>
+                      (opener?.isConnected ? opener : boardButton.current)?.focus(
+                        { preventScroll: true },
+                      ),
+                    );
+                  }}
+                >
+                  <BookOpen />
+                  Back to board
+                </button>
+              </div>
+            )}
+            {parts.canvas}
+            {parts.changes}
+          </div>
+        )}
+        {!council && (
+          <div className="report-pane" hidden={tab !== "Results"}>
+            {parts.report}
+          </div>
+        )}
         {experiment && repositoryOpened && (
           <div className="repository-pane" hidden={tab !== "Repository"}>
             <ExperimentRepositoryView snapshot={snapshot} visible={tab === "Repository"} />
@@ -403,18 +412,18 @@ export function LiveWorkspace({
           view={tab === "Browser" || tab === "Terminal" ? tab : null} terminalOpened={terminalOpened}
           runtimeReset={() => setTerminalOpened(false)} />}
         {sideVisible && (
-          <aside className={`side-pane${sideTab === "Canvas" ? " tabs-only" : ""}`} aria-label="Side pane">
+          <aside className={`side-pane${effectiveSideTab === "Canvas" ? " tabs-only" : ""}`} aria-label="Side pane">
             <nav className="side-tabs" aria-label="Side pane views">
               {sideTabs.map((item) => (
-                <button key={item.id} aria-label={item.label} aria-current={sideTab === item.id ? "page" : undefined} onClick={() => showSideTab(item.id)}>
+                <button key={item.id} aria-label={item.label} aria-current={effectiveSideTab === item.id ? "page" : undefined} onClick={() => showSideTab(item.id)}>
                   {item.icon}
                   {item.label}
                   {item.count !== undefined && <small className="tab-count" aria-hidden="true">{item.count}</small>}
                 </button>
               ))}
             </nav>
-            {sideTab !== "Canvas" && <div className={`side-content side-${sideTab.toLowerCase()}`} role="region" aria-label={sideTab}>
-              {sideTab === "Participants" ? parts.roster
+            {effectiveSideTab !== "Canvas" && <div className={`side-content side-${effectiveSideTab.toLowerCase()}`} role="region" aria-label={effectiveSideTab}>
+              {effectiveSideTab === "Participants" ? parts.roster
                 : <SessionUsageView usage={usage} error={usageError} retry={retryUsage} />}
             </div>}
           </aside>

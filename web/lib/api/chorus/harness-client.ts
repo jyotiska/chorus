@@ -22,6 +22,7 @@ export type RepositoryTree = H["repositoryTree"];
 export type RepositoryFile = H["repositoryFile"];
 export type RepositoryCommitDiff = H["repositoryCommitDiff"];
 export type ExperimentTasks = H["experimentTasks"];
+export type TodoItem = NonNullable<HarnessSnapshot["workers"][number]["todos"]>[number];
 export type WorkspaceRuntime = H["workspaceRuntime"];
 export type WorkspaceAction = H["workspaceAction"];
 export type Persona = HarnessSnapshot["agents"][number];
@@ -86,7 +87,16 @@ export class HarnessClient {
   async create(config: HarnessConfig): Promise<HarnessSnapshot> {
     return parse(await this.request("/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) }), "HarnessSnapshot");
   }
-  async createExperiment(config: Pick<ExperimentConfig, "problemId" | "participantIds" | "model" | "judgeModel"> & { customStatement?: string; teamGenerationId?: string; publicChecks?: string }): Promise<HarnessSnapshot> {
+  async createExperiment(config: Pick<ExperimentConfig, "problemId" | "model"> & {
+    participantIds?: string[];
+    judgeModel?: string | null;
+    customStatement?: string;
+    teamGenerationId?: string;
+    publicChecks?: string;
+    mode?: ExperimentConfig["mode"];
+    workspaceMode?: ExperimentConfig["workspaceMode"];
+    autoGenerateTeam?: boolean;
+  }): Promise<HarnessSnapshot> {
     return parse(await this.request("/experiments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) }), "HarnessSnapshot");
   }
   async generateTeam(config: Omit<H["teamGenerationRequest"], "customStatement"> & { customStatement?: string }, signal: AbortSignal): Promise<TeamGeneration> {

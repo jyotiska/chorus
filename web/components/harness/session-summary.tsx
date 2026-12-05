@@ -6,6 +6,7 @@ import type {
   HarnessSnapshot,
   HarnessUsage,
 } from "@/lib/api/chorus/harness-client";
+import { isCouncilSession } from "@/lib/api/chorus/harness-workspace";
 
 function Elapsed({ ms, ticking }: { ms?: number; ticking: boolean }) {
   const [sample, setSample] = useState<{
@@ -44,6 +45,7 @@ export function RunProgress({
   active: boolean;
 }) {
   const experiment = snapshot.experiment;
+  const council = isCouncilSession(snapshot);
   const failed = snapshot.workers.filter(({ state }) => state === "failed").length;
   let progress: string;
 
@@ -51,6 +53,13 @@ export function RunProgress({
     const completed = snapshot.workers.reduce((sum, worker) => sum + worker.turnsCompleted, 0);
     const cap = snapshot.config.maxTurnsPerAgent * snapshot.agents.length;
     progress = `${completed} / ${cap} turns`;
+  } else if (council) {
+    const idleCount = snapshot.workers.filter(({ state }) => state === "idle").length;
+    const todos = snapshot.workers.flatMap((worker) => worker.todos ?? []);
+    const doneTodos = todos.filter((item) => item.status === "done").length;
+    progress = todos.length
+      ? `${idleCount} / ${snapshot.agents.length} idle · ${doneTodos} / ${todos.length} todos`
+      : `${idleCount} / ${snapshot.agents.length} idle`;
   } else if (experiment.phase === "plan") {
     progress = experiment.planningCompletions
       ? `${experiment.planningCompletions.length} / ${snapshot.agents.length} finished`
@@ -64,7 +73,12 @@ export function RunProgress({
 
   return (
     <>
-      {experiment && (
+      {experiment && council && (
+        <span className="run-progress" title={experiment.entryPath ? `Entry: ${experiment.entryPath}` : undefined}>
+          {experiment.workspaceMode === "deliverables" ? "Deliverables" : "Web app"}
+        </span>
+      )}
+      {experiment && !council && (
         <div className="run-phases" role="group" aria-label="Experiment phase">
           {(() => {
             const phases = ["plan", "build", experiment.deepswe ? "verify" : "judge"];

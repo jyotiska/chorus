@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { showLocalFixtures } from "./catalog-fixtures";
 import { execFileSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HarnessRecord, HarnessSnapshot } from "../../lib/api/chorus/harness-client";
 
@@ -20,17 +20,15 @@ const checkProfile = {
     timeoutSeconds: 45, maxRuns: 12, commands: [{ id: "unit", argv: ["npm", "test"] }] },
 };
 
-test("agent and judge pickers hide the two Qwen models", async ({ page }) => {
+test("agent picker hides the two Qwen models", async ({ page }) => {
   await page.goto("/?experiment=1");
-  for (const name of ["Agent model", "Judge model"]) {
-    const picker = page.getByRole("combobox", { name, exact: true });
-    await expect(picker).toContainText("DeepSeek V4.1 Flash 1017");
-    await picker.press("Enter");
-    const options = page.getByRole("listbox").getByRole("option");
-    await expect(options).toHaveCount(6);
-    await expect(options.filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
-    await page.keyboard.press("Escape");
-  }
+  const picker = page.getByRole("combobox", { name: "Agent model", exact: true });
+  await expect(picker).toContainText("DeepSeek V4.1 Flash 1017");
+  await picker.press("Enter");
+  const options = page.getByRole("listbox").getByRole("option");
+  await expect(options).toHaveCount(6);
+  await expect(options.filter({ hasText: /Qwen 3\.5/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
 });
 
 test("repository experiment defaults and explicit selections survive changes to the brief", async ({ page }) => {
@@ -82,10 +80,6 @@ test("repository experiment defaults and explicit selections survive changes to 
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("listbox").getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
-  const judge = page.getByRole("combobox", { name: "Judge model" });
-  await judge.click();
-  await page.getByRole("listbox").getByRole("option", { name: "Qwen 3.5 0.8B MLX", exact: true }).click();
-  await expect(judge).toHaveText("Qwen 3.5 0.8B MLX");
   await page.getByRole("button", { name: "Choose brief: Build a to-do app like Todoist" }).click();
   const problems = page.getByRole("dialog", { name: "Choose a brief" });
   await expect(problems.locator(".problem-list button")).toHaveCount(5);
@@ -104,21 +98,16 @@ test("repository experiment defaults and explicit selections survive changes to 
     problemId: "typeform",
     participantIds: ["frontend-engineer", "backend-engineer", "technical-architect", "product-manager", "qa-engineer", "general-agent"],
     model: "qwen3.5:4b-mlx",
-    judgeModel: "qwen3.5:0.8b-mlx",
   });
   await expect(page.getByRole("main").getByRole("alert")).toHaveText("Setup test response");
 });
 
-test("Generate replaces the roster using the selected Agent model and starts with the saved profiles", async ({ page, request }) => {
+test("Generate replaces the roster using the selected Agent model and starts a council-v1 session", async ({ page, request }) => {
   await showLocalFixtures(page);
   await page.goto("/?experiment=1");
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
-  const judge = page.getByRole("combobox", { name: "Judge model" });
-  await judge.press("Enter");
-  await page.getByRole("listbox").getByRole("option", { name: "Qwen 3.5 0.8B MLX", exact: true }).press("Enter");
-  await expect(judge).toHaveText("Qwen 3.5 0.8B MLX");
   const generated = page.waitForResponse((response) => response.url().endsWith("/experiments/teams"));
   await page.getByRole("button", { name: "Generate", exact: true }).click();
   const response = await generated;
@@ -129,6 +118,8 @@ test("Generate replaces the roster using the selected Agent model and starts wit
   await expect(selected.getByRole("listitem")).toHaveCount(3);
   await selected.getByRole("button", { name: "View Mira profile" }).click();
   const profile = page.getByRole("dialog", { name: "Mira profile" });
+  await expect(profile.getByText("Ownership lane")).toBeVisible();
+  await expect(profile.getByText("Starter todos")).toBeVisible();
   await expect(profile.getByText("System prompt")).toBeVisible();
   await expect(profile.getByText(/As task workflow designer/)).toBeVisible();
   await profile.getByRole("button", { name: "Close profile" }).click();
@@ -146,19 +137,21 @@ test("Generate replaces the roster using the selected Agent model and starts wit
   const runResponse = await created;
   expect(runResponse.status()).toBe(201);
   const run: HarnessSnapshot = await runResponse.json();
+  expect(run.engineVersion).toBe("council-v1");
   const first = run.agents[0];
   expect(first).toMatchObject({ name: "Mira" });
   const url = `/api/chorus/v2/sessions/${run.id}`;
-  await expect.poll(async () => (await (await request.get(url)).json()).status, { timeout: 30_000 }).toBe("completed");
+  await expect.poll(async () => (await (await request.get(url)).json()).status, { timeout: 30_000 }).toBe("idle");
   const saved = await (await request.get(`${url}/export`)).json();
   expect(saved.session.agents).toEqual(run.agents);
   expect(saved.records.commit.some((item: HarnessRecord) => item.agentId === first.id)).toBe(true);
   const workerRequests = saved.records.request.filter((item: HarnessRecord) => item.agentId === first.id);
-  expect(workerRequests[0].data.messages[0].content).toContain("Current phase: Plan");
-  expect(workerRequests[0].data.messages[1].content).toContain("As task workflow designer");
-  expect(workerRequests[0].data.messages[2].content).toContain("Task usability reviewer");
+  expect(workerRequests[0].data.messages[0].content).toContain("Council session");
+  expect(workerRequests[0].data.messages[2].content).toContain("As task workflow designer");
   expect(saved.records.call[0].data).toMatchObject({ model: "qwen3.5:4b-mlx", phase: "team_generation" });
   await page.reload();
+  await expect(page.getByRole("button", { name: "SPEC.md", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Results", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Usage", exact: true }).click();
   await expect(page.getByRole("region", { name: "Team generation" })).toBeVisible();
 });
@@ -220,7 +213,7 @@ test("Other generates from the current brief and preserves the roster on failure
   await expect(page.getByRole("button", { name: "Start experiment" })).toBeDisabled();
 });
 
-test("Other runs a pasted custom brief and restores its reviewed HTML and Markdown deliverables", async ({ page, request }) => {
+test("Other runs a pasted custom brief in deliverables council-v1 mode without SPEC.md or Judge", async ({ page, request }) => {
   await showLocalFixtures(page);
   const brief = "Write a workplace sitcom pilot called Printer Jam.\n\nMake the pilot a single HTML file and include character notes.";
   await page.goto("/?experiment=1");
@@ -240,8 +233,6 @@ test("Other runs a pasted custom brief and restores its reviewed HTML and Markdo
   await page.getByRole("combobox", { name: "Agent model", exact: true }).click();
   await page.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
-  await page.getByRole("combobox", { name: "Judge model" }).press("Enter");
-  await page.getByRole("listbox").getByRole("option", { name: "Qwen 3.5 0.8B MLX", exact: true }).press("Enter");
 
   await chooseBrief(/^Other/);
   const input = page.getByRole("textbox", { name: "Problem statement" });
@@ -260,35 +251,28 @@ test("Other runs a pasted custom brief and restores its reviewed HTML and Markdo
   await chooseBrief(/^Other/);
   await expect(input).toHaveValue(brief);
   await expect(page.getByRole("list", { name: "Selected agents" }).getByRole("listitem")).toHaveText(["General agent"]);
+  await expect(page.locator(".setup-summary")).toContainText("Deliverables");
 
   const created = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/v2/experiments"));
   await start.click();
   const launch = await created;
   expect(launch.status()).toBe(201);
   expect(launch.request().postDataJSON()).toEqual({ problemId: "other", customStatement: brief,
-    participantIds: ["general-agent"], model: "qwen3.5:4b-mlx", judgeModel: "qwen3.5:0.8b-mlx" });
+    participantIds: ["general-agent"], model: "qwen3.5:4b-mlx" });
   const run: HarnessSnapshot = await launch.json();
-  await expect.poll(async () => (await (await request.get(`/api/chorus/v2/sessions/${run.id}`)).json()).status).toBe("completed");
-  await page.getByRole("button", { name: "Results" }).click();
-  await expect(page.getByRole("heading", { name: "Deliverable quality" })).toBeVisible();
-  const deliverables = page.getByRole("region", { name: "Deliverables" });
-  const files = deliverables.getByRole("listitem");
-  await expect(files.first()).toContainText("deliverables/pilot.html");
-  await expect(files.nth(1)).toContainText("deliverables/characters.md");
-  const pilot = files.first();
-  await pilot.getByText("Open", { exact: true }).click();
-  await expect(pilot.locator("pre")).toContainText("<!doctype html><h1>Printer Jam</h1>");
+  expect(run.engineVersion).toBe("council-v1");
+  expect(run.experiment?.workspaceMode).toBe("deliverables");
+  await expect.poll(async () => (await (await request.get(`/api/chorus/v2/sessions/${run.id}`)).json()).status).toBe("idle");
+  await expect(page.getByRole("button", { name: "SPEC.md", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Results", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Repository", exact: true }).click();
+  const tree = page.getByRole("region", { name: "File tree" });
+  await expect(tree.getByText("deliverables/", { exact: true })).toBeVisible();
+  await expect(tree.getByText("frontend/", { exact: true })).toHaveCount(0);
+  await tree.getByText("deliverables/", { exact: true }).click();
+  await tree.getByRole("button", { name: "pilot.html", exact: true }).click();
+  await expect(page.getByRole("region", { name: "File preview" }).locator("pre")).toContainText("<!doctype html><h1>Printer Jam</h1>");
   expect(await page.evaluate(() => Object.hasOwn(window, "chorusArtifactRan"))).toBe(false);
-  const downloadPromise = page.waitForEvent("download");
-  await pilot.getByRole("link", { name: "Download" }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe("pilot.html");
-  expect(await readFile((await download.path())!, "utf-8")).toContain("Mira: It only prints on Fridays.");
-  const rejected = await request.get(`/api/chorus/v2/sessions/${run.id}/artifacts/download`, { params: { path: "frontend/package.json" } });
-  expect(rejected.status()).toBe(404);
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Deliverable quality" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Individual contributions" })).toBeVisible();
   await page.getByRole("button", { name: "Run actions" }).click();
   await page.getByRole("menuitem", { name: "View problem statement" }).click();
   await expect(page.getByRole("dialog", { name: "Problem statement" }).locator(".saved-statement")).toHaveJSProperty("textContent", brief);
@@ -305,9 +289,8 @@ test("the experiment setup stacks its sections and lays out related controls in 
   const brief = page.getByRole("region", { name: "Brief", exact: true });
   const team = page.getByRole("region", { name: "Experiment team" });
   const agents = team.getByRole("list", { name: "Selected agents" }).getByRole("listitem");
-  const models = page.getByRole("region", { name: "Models", exact: true });
+  const models = page.getByRole("region", { name: "Model", exact: true });
   const model = page.getByRole("combobox", { name: "Agent model", exact: true });
-  const judge = page.getByRole("combobox", { name: "Judge model", exact: true });
   const summary = page.locator(".setup-summary");
   const start = page.getByRole("button", { name: "Start experiment", exact: true });
   await expect(page.locator(".experiment-setup")).toHaveCSS("color-scheme", "dark");
@@ -315,9 +298,7 @@ test("the experiment setup stacks its sections and lays out related controls in 
   await expect(start).toBeVisible();
   await expect(start).toBeDisabled();
   await expect(model).toContainText("DeepSeek V4.1 Flash 1017");
-  await expect(judge).toContainText("DeepSeek V4.1 Flash 1017");
   await expect(model).toHaveAccessibleDescription(/Set JARVISLABS_API_KEY/);
-  await expect(judge).toHaveAccessibleDescription(/Set JARVISLABS_API_KEY/);
 
   await brief.getByRole("button").click();
   await page.getByRole("button", { name: /Build a form-building app like Typeform/ }).click();
@@ -333,13 +314,9 @@ test("the experiment setup stacks its sections and lays out related controls in 
 
   const options = page.getByRole("listbox");
   await model.click();
-  await options.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
-  await expect(options).toHaveCount(0);
-  await judge.click();
   await options.getByRole("option", { name: "GPT-6-Luna · unavailable", exact: true }).click({ timeout: 5000 });
   await expect(options).toHaveCount(0);
-  await expect(judge).toHaveAccessibleDescription(/Set CHORUS_API_KEY/);
-  await expect(model).not.toHaveAttribute("aria-invalid", "true");
+  await expect(model).toHaveAccessibleDescription(/Set CHORUS_API_KEY/);
   await expect(start).toBeDisabled();
 
   for (const width of [390, 1280]) {
@@ -359,26 +336,17 @@ test("the experiment setup stacks its sections and lays out related controls in 
         return { top, bottom, left, right };
       }),
     );
-    const [agentPicker, judgePicker] = await Promise.all([model, judge].map((picker) =>
-      picker.evaluate((node) => {
-        const { top, bottom, left, right } = node.getBoundingClientRect();
-        return { top, bottom, left, right };
-      }),
-    ));
     if (width === 1280) {
       expect(second.top).toBe(first.top);
       expect(second.left).toBeGreaterThanOrEqual(first.right);
-      expect(judgePicker.top).toBe(agentPicker.top);
-      expect(judgePicker.left).toBeGreaterThanOrEqual(agentPicker.right);
     } else {
       expect(second.top).toBeGreaterThanOrEqual(first.bottom);
-      expect(judgePicker.top).toBeGreaterThanOrEqual(agentPicker.bottom);
     }
     const summaryColumns = await summary.locator("dt").evaluateAll((nodes) => nodes.map((node) => {
       const { top, left, right } = node.getBoundingClientRect();
       return { title: node.textContent, top, left, right };
     }));
-    expect(summaryColumns.map((column) => column.title)).toEqual(["Team", "Phases", "Workspace"]);
+    expect(summaryColumns.map((column) => column.title)).toEqual(["Team", "Engine", "Workspace"]);
     expect(summaryColumns[1].top).toBe(summaryColumns[0].top);
     expect(summaryColumns[1].left).toBeGreaterThanOrEqual(summaryColumns[0].right);
     expect(summaryColumns[2].top).toBe(summaryColumns[0].top);
@@ -388,8 +356,8 @@ test("the experiment setup stacks its sections and lays out related controls in 
   }
   await page.screenshot({ path: "test-results/setup-experiment-warning.png" });
 
-  await judge.click();
-  await options.getByRole("option", { name: "Qwen 3.5 0.8B MLX", exact: true }).click();
+  await model.click();
+  await options.getByRole("option", { name: "Qwen 3.5 4B MLX", exact: true }).click();
   await expect(options).toHaveCount(0);
   await expect(start).toBeEnabled();
   await page.screenshot({ path: "test-results/setup-experiment-laptop.png" });
@@ -397,7 +365,7 @@ test("the experiment setup stacks its sections and lays out related controls in 
 
 test("restores SPEC.md and the repository and preserves them after a kill", async ({ page, request }) => {
   const response = await request.post("/api/chorus/v2/experiments", {
-    data: { problemId: "todoist", participantIds: ["general-agent"], model: "qwen3.5:4b-mlx" },
+    data: { problemId: "todoist", participantIds: ["general-agent"], model: "qwen3.5:4b-mlx", mode: "experiment" },
   });
   expect(response.status()).toBe(201);
   const run = await response.json();
@@ -466,7 +434,7 @@ test("shows a stalled app planner and lets the operator resume and pause", async
   await request.post(fixture, { data: { appPlanningLoop: true } });
   try {
     const response = await request.post("/api/chorus/v2/experiments", {
-      data: { problemId: "notion", participantIds: ["qa-engineer"], model: "qwen3.5:4b-mlx" },
+      data: { problemId: "notion", participantIds: ["qa-engineer"], model: "qwen3.5:4b-mlx", mode: "experiment" },
     });
     expect(response.status()).toBe(201);
     const run = await response.json();
@@ -644,7 +612,7 @@ test("Markdown opens rendered and Raw keeps the original text and soft wraps", a
 test("SPEC.md shows task owners and revision diffs while preserving the Board position", async ({ page, request }) => {
   const ids = ["frontend-engineer", "qa-engineer"];
   const response = await request.post("/api/chorus/v2/experiments", {
-    data: { problemId: "todoist", participantIds: ids, model: "qwen3.5:4b-mlx" },
+    data: { problemId: "todoist", participantIds: ids, model: "qwen3.5:4b-mlx", mode: "experiment" },
   });
   expect(response.status()).toBe(201);
   const run: HarnessSnapshot = await response.json();
@@ -764,7 +732,7 @@ test("SPEC.md shows task owners and revision diffs while preserving the Board po
 test("the compact live workspace preserves agent details, phase progress, and Board timestamps", async ({ page, request }) => {
   const ids = ["frontend-engineer", "backend-engineer", "qa-engineer", "designer", "technical-architect", "product-manager"];
   const response = await request.post("/api/chorus/v2/experiments", {
-    data: { problemId: "todoist", participantIds: ids, model: "qwen3.5:4b-mlx" },
+    data: { problemId: "todoist", participantIds: ids, model: "qwen3.5:4b-mlx", mode: "experiment" },
   });
   expect(response.status()).toBe(201);
   const run = await response.json();
@@ -1056,7 +1024,7 @@ test("DeepSWE preserves per-source drafts and previews a matched study while off
 
 test("saved DeepSWE results display the verifier reward after a reload", async ({ page, request }) => {
   const response = await request.post("/api/chorus/v2/experiments", { data: {
-    problemId: "todoist", participantIds: ["frontend-engineer"], model: "qwen3.5:4b-mlx",
+    problemId: "todoist", participantIds: ["frontend-engineer"], model: "qwen3.5:4b-mlx", mode: "experiment",
   } });
   const saved: HarnessSnapshot = await response.json();
   const experiment = saved.experiment!;

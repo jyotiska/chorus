@@ -26,7 +26,7 @@ def test_bundled_starter_creates_an_experiment(tmp_path, model):
         response = client.post("/api/v2/experiments", json={"problemId": "todoist", "participantIds": ["general-agent"]})
         assert response.status_code == 201, response.text
         state = response.json()
-        assert state["experiment"]["phase"] == "plan"
+        assert state["experiment"]["phase"] == "build"
         assert (tmp_path / "experiments" / state["id"] / "repository/frontend/server.mjs").is_file()
         assert client.get(f'/api/v2/sessions/{state["id"]}/repository/tree').status_code == 200
         revision = state["experiment"]["repository"]["baselineCommit"]

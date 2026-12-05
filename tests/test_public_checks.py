@@ -137,7 +137,7 @@ async def test_shared_result_stays_on_its_commit_across_a_merge(store, check_pro
     svc = HarnessService(store, CheckingTeam())
     runtime = svc.experiments
     first, second = "frontend-engineer", "qa-engineer"
-    state = runtime.create(ExperimentConfig(problemId="todoist", participantIds=[first, second], publicChecks=check_profile.digest))
+    state = runtime.create(ExperimentConfig(problemId="todoist", participantIds=[first, second], publicChecks=check_profile.digest, mode="experiment"))
     sid = state.id
     try:
         def building(current):
@@ -339,7 +339,7 @@ async def test_custom_deliverable_reopens_after_failed_check_and_finishes_on_che
     try:
         state = service.experiments.create(ExperimentConfig(
             problemId="other", customStatement="Write a Markdown status document that explicitly says Approved.",
-            participantIds=["general-agent"], publicChecks=profile.digest,
+            participantIds=["general-agent"], publicChecks=profile.digest, mode="experiment",
         ))
         command(service, state.id, "start")
         await asyncio.wait_for(service.experiments.tasks[state.id], 20)

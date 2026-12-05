@@ -233,6 +233,82 @@ class Repository:
         with Session(self.engine) as db:
             return [Record.model_validate(row.record) for row in db.scalars(query.order_by(HarnessRecordRow.sequence).limit(limit))]
 
+    @staticmethod
+    def _actionable_board_query(session_id: str, actor: str, after: int, limit: int):
+        targets = func.json_each(func.json_extract(HarnessRecordRow.record, "$.data.actionableTargetIds")).table_valued("value")
+        return select(HarnessRecordRow).where(
+            HarnessRecordRow.session_id == session_id, HarnessRecordRow.kind == "board",
+            HarnessRecordRow.sequence > after, HarnessRecordRow.agent_id != actor,
+            select(1).select_from(targets).where(targets.c.value == actor).exists(),
+        ).order_by(HarnessRecordRow.sequence).limit(limit)
+
+    def actionable_board(self, session_id: str, actor: str, after: int, limit: int) -> list[Record]:
+        with Session(self.engine) as db:
+            return [Record.model_validate(row.record) for row in db.scalars(self._actionable_board_query(session_id, actor, after, limit))]
+
+    def quiesce_council(self, session_id: str, generation: int, *, active_agents: set[str] | frozenset[str] = frozenset()) -> tuple[str, HarnessSnapshot]:
+        """Atomically transition a council-v1 session to idle when every worker is idle and caught up."""
+        with Session(self.engine) as db, db.begin():
+            row = db.get(HarnessSessionRow, session_id)
+            if row is None:
+                raise ChorusError("NOT_FOUND", "Harness session not found.", 404)
+            state = HarnessSnapshot.model_validate(row.snapshot)
+            if state.generation != generation or state.status != "running":
+                raise ChorusError("CANCELLED", "This operation no longer has publication authority.", 409)
+            if active_agents or any(w.state in {"queued", "running", "waiting_model", "waiting_lock"} for w in state.workers):
+                return "active", state
+            requeued = False
+            for worker in state.workers:
+                if worker.state != "idle":
+                    continue
+                has_open_todos = any(item.status != "done" for item in worker.todos)
+                has_unread_handoff = db.scalars(self._actionable_board_query(session_id, worker.agentId, worker.boardDeliveredThrough, 1)).first() is not None
+                if has_open_todos or has_unread_handoff:
+                    worker.state = "queued"
+                    worker.reason = ""
+                    requeued = True
+            records: list[Record] = []
+            if requeued:
+                outcome = "requeued"
+            elif state.workers and all(worker.state == "idle" for worker in state.workers):
+                state.status = "idle"
+                state.error = ""
+                records.append(Record(
+                    id=str(uuid4()), sequence=0, kind="activity", agentId="observer", turn=0,
+                    createdAt=now(), data={"status": "council_idle"},
+                ))
+                outcome = "idle"
+            else:
+                state.status = "paused"
+                if any(worker.state == "capped" for worker in state.workers):
+                    state.error = "Council paused after reaching the epoch safety ceiling. Resume to continue."
+                elif any(worker.state == "failed" for worker in state.workers):
+                    reasons = [worker.reason for worker in state.workers if worker.state == "failed" and worker.reason]
+                    state.error = reasons[0] if reasons else "Council paused after a worker failed. Resume to retry."
+                else:
+                    state.error = "Council paused before all agents reached idle. Resume to continue."
+                outcome = "paused"
+            for record in records:
+                if db.get(HarnessRecordRow, (session_id, record.id)) is not None:
+                    raise ChorusError("CONFLICT", "This action is already recorded.", 409)
+                state.sequence += 1
+                record.sequence = state.sequence
+                db.add(HarnessRecordRow(
+                    session_id=session_id, id=record.id, sequence=record.sequence,
+                    kind=record.kind, agent_id=record.agentId, record=record.model_dump(mode="json"),
+                ))
+            old_revision = state.revision
+            state.revision += 1
+            state.updatedAt = now()
+            data = state.model_dump(mode="json")
+            result = db.execute(update(HarnessSessionRow).where(
+                HarnessSessionRow.id == session_id, HarnessSessionRow.revision == old_revision,
+            ).values(revision=state.revision, snapshot=data))
+            if result.rowcount != 1:
+                raise ChorusError("CONFLICT", "Concurrent state update; retry against current state.", 409)
+            db.add(HarnessEventRow(session_id=session_id, revision=state.revision, snapshot=data))
+        return outcome, state
+
     def recent(self, session_id: str, kind: str, agent: str | None, limit: int = 100, *, before: int | None = None) -> list[Record]:
         with Session(self.engine) as db:
             query = select(HarnessRecordRow).where(

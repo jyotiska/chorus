@@ -44,6 +44,7 @@ export function runStatus(run: Pick<HarnessSnapshot, "status" | "experiment">): 
     case "paused": return { tone: "warn", label: "Paused" };
     case "stopping": return { tone: "warn", label: "Stopping" };
     case "completed": return { tone: "ok", label: "Completed" };
+    case "idle": return { tone: "ok", label: "Idle" };
     case "judge_failed": return { tone: "bad", label: "Judge failed" };
     case "verify_failed": return { tone: "bad", label: "Verification failed" };
     case "killed": return { tone: "idle", label: "Killed" };
@@ -80,6 +81,10 @@ function RailTime({ run, live }: { run: HarnessSnapshot; live: boolean }) {
 
 function railDetail(run: HarnessSnapshot) {
   const team = `${run.agents.length} ${run.agents.length === 1 ? "agent" : "agents"}`;
+  if (!run.experiment?.deepswe && (run.experiment?.rubric === "council-v1" || run.engineVersion.startsWith("council-"))) {
+    const mode = run.experiment?.workspaceMode === "deliverables" ? "Deliverables" : "Council";
+    return `${mode} · ${team}`;
+  }
   const phase = run.experiment?.phase;
   return phase ? `${phase[0].toUpperCase()}${phase.slice(1)} · ${team}` : team;
 }

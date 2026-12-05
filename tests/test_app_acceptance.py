@@ -17,7 +17,7 @@ async def test_new_app_acceptance_uses_frozen_revision(store, model, preset, che
     service = HarnessService(store, model)
     try:
         engine = service.experiments
-        state = engine.create(ExperimentConfig(problemId=preset, participantIds=["frontend-engineer", "backend-engineer"]))
+        state = engine.create(ExperimentConfig(problemId=preset, participantIds=["frontend-engineer", "backend-engineer"], mode="experiment"))
         assert state.engineVersion.endswith(version)
         assert state.promptVersion.endswith(version)
         sid = state.id
@@ -40,7 +40,7 @@ async def test_archived_typeform_startup_verdict_survives_judge_retry(store, mod
     try:
         engine = service.experiments
         state = engine.create(ExperimentConfig(
-            problemId="typeform", participantIds=["frontend-engineer", "backend-engineer"],
+            problemId="typeform", participantIds=["frontend-engineer", "backend-engineer"], mode="experiment",
         ))
         sid = state.id
 

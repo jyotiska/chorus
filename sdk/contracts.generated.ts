@@ -242,13 +242,15 @@ export type Avatarversion1 = string;
 export type Generationid = string;
 export type Avatarid = string;
 export type Systemprompt = string;
+export type Ownershiplane = string | null;
+export type Initialtodos = string[];
 export type Agents3 = (GeneratedPersona | Persona)[];
 export type Agentid3 = string;
 export type Turnsstarted = number;
 export type Turnscompleted = number;
 export type Currentturnindex = number;
 export type State =
-  "queued" | "running" | "waiting_model" | "waiting_lock" | "paused" | "finished" | "capped" | "failed";
+  "queued" | "running" | "waiting_model" | "waiting_lock" | "paused" | "idle" | "finished" | "capped" | "failed";
 export type Operationid = string;
 export type Callsused = number;
 export type Toolsused = number;
@@ -277,10 +279,17 @@ export type Deadlineat = string;
 export type Lastprogressat2 = string;
 export type Discoveryremaining = number | null;
 export type Boarddeliveredthrough = number;
+export type Ownershiplane1 = string | null;
+export type Id10 = string;
+export type Content = string;
+export type Status2 = "pending" | "in_progress" | "done";
+export type Addedby = string | null;
+export type Todos = TodoItem[];
 export type Workers = Worker[];
-export type Status2 =
+export type Status3 =
   | "ready"
   | "running"
+  | "idle"
   | "reviewing"
   | "paused"
   | "completed"
@@ -298,7 +307,7 @@ export type Expiresat = string;
 export type Fencing = number;
 export type Endedearly1 = boolean;
 export type Frozensequence = number | null;
-export type Status3 = "correct" | "incorrect" | "unavailable";
+export type Status4 = "correct" | "incorrect" | "unavailable";
 export type Checks = string[];
 export type Version2 = string;
 export type Canvasversion1 = number;
@@ -341,15 +350,15 @@ export type Worktrees = ExperimentWorktree[];
 export type Maincommit1 = string;
 export type Specrevision1 = number;
 export type Evidencethrough = number;
-export type Status4 = "ready" | "missing" | "invalid" | "unavailable";
+export type Status5 = "ready" | "missing" | "invalid" | "unavailable";
 export type Detail = string;
 export type Size = number | null;
 export type Artifactchecks = ArtifactCheck[];
 export type Checkid = string;
-export type Status5 = "unchecked" | "passed" | "failed" | "timed_out" | "unavailable" | "cancelled";
+export type Status6 = "unchecked" | "passed" | "failed" | "timed_out" | "unavailable" | "cancelled";
 export type Recordid = string | null;
 export type Publicchecks = PublicCheckSummary[];
-export type Id10 =
+export type Id11 =
   | "todoist_inbox_create"
   | "notion_page_create"
   | "app_services_start"
@@ -357,7 +366,7 @@ export type Id10 =
   | "linear_issue_status"
   | "workshop_earliest_finish";
 export type Revision2 = string;
-export type Status6 = "passed" | "failed" | "unavailable";
+export type Status7 = "passed" | "failed" | "unavailable";
 export type Detail1 = string;
 export type Feasible = boolean | null;
 export type Optimalitygapminutes = number | null;
@@ -397,7 +406,7 @@ export type Collaboration = CriterionScore[];
 export type Missingwork = string[];
 export type Removedcitations = number;
 export type Unassessedscores = number;
-export type Rubric = "application-v1" | "deliverable-v1" | "deepswe-v1";
+export type Rubric = "application-v1" | "deliverable-v1" | "deepswe-v1" | "council-v1";
 export type Kind2 = "file" | "repository" | "unavailable";
 export type Path2 = string;
 export type Format = string;
@@ -437,7 +446,7 @@ export type Calllimit = number | null;
 export type Solvingseconds = number;
 export type Reasoningeffort2 = ("none" | "low" | "medium" | "high" | "xhigh" | "max") | null;
 export type Publicchecks1 = string | null;
-export type Id11 = string;
+export type Id12 = string;
 export type Datasetcommit = string;
 export type Basecommit = string;
 export type Basetree = string;
@@ -464,7 +473,7 @@ export type Digest = string;
 export type Name4 = string;
 export type Image1 = string;
 export type Platform1 = "linux/amd64" | "linux/arm64";
-export type Id12 = string;
+export type Id13 = string;
 /**
  * @minItems 1
  * @maxItems 24
@@ -484,10 +493,12 @@ export type Repeatedreadcalls1 = number;
 export type Revision3 = string;
 export type Checkpoint = boolean;
 export type Buildapplicationchecks = BuildApplicationCheck[];
+export type Workspacemode = ("deliverables" | "webapp") | null;
+export type Entrypath = string | null;
 export type Error1 = string;
 export type Createdat3 = string;
 export type Updatedat1 = string;
-export type Id13 = string;
+export type Id14 = string;
 export type Sequence1 = number;
 export type Kind3 = string;
 export type Agentid10 = string;
@@ -528,7 +539,6 @@ export type Customstatementmaxbytes = number;
 export type Problemid1 = string;
 export type Customstatement = string | null;
 /**
- * @minItems 1
  * @maxItems 15
  */
 export type Participantids3 = string[];
@@ -537,9 +547,12 @@ export type Judgemodel1 = string | null;
 export type Reasoningeffort3 = ("none" | "low" | "medium" | "high" | "xhigh" | "max") | null;
 export type Teamgenerationid = string | null;
 export type Publicchecks2 = string | null;
-export type Id14 = string;
+export type Mode = "council-v1" | "experiment";
+export type Workspacemode1 = ("deliverables" | "webapp") | null;
+export type Autogenerateteam = boolean;
+export type Id15 = string;
 export type Name5 = string;
-export type Status7 = string;
+export type Status8 = string;
 export type Createdat5 = string;
 export type Baseline = string;
 export type Candidate = string;
@@ -553,8 +566,8 @@ export type Baselinepercent = number | null;
 export type Candidatepercent = number | null;
 export type Deltapoints = number | null;
 export type Changedsettings = string[];
-export type Id15 = string;
-export type Status8 = "running" | "paused" | "finished" | "cancelled";
+export type Id16 = string;
+export type Status9 = "running" | "paused" | "finished" | "cancelled";
 export type Error2 = string;
 export type Requestid1 = string;
 export type Name6 = string;
@@ -568,7 +581,7 @@ export type Seed = number;
 export type Condition = string;
 export type Repeat = number;
 export type Sessionid = string | null;
-export type Status9 = string;
+export type Status10 = string;
 export type Reward1 = (0 | 1) | null;
 export type Calls3 = number;
 export type Walltimems2 = number | null;
@@ -590,12 +603,14 @@ export type Agents9 = Persona[];
 export type Calllimit2 = number;
 export type Solvingseconds2 = number;
 export type Unavailablereason2 = string | null;
-export type Id16 = string;
+export type Id17 = string;
 /**
  * @minItems 3
  * @maxItems 5
  */
 export type Agents10 = GeneratedPersona[];
+export type Workspacemode2 = ("deliverables" | "webapp") | null;
+export type Entrypath1 = string | null;
 export type Problemid2 = string;
 export type Customstatement1 = string | null;
 export type Model6 = string;
@@ -604,15 +619,17 @@ export type Path4 = string;
 export type Kind4 = "directory" | "file" | "link" | "submodule";
 export type Entries = RepositoryEntry[];
 export type Truncated = boolean;
-export type Status10 = "text" | "binary" | "too_large";
+export type Status11 = "text" | "binary" | "too_large";
 export type Size1 = number;
-export type Content = string | null;
+export type Content1 = string | null;
 export type Patch = string;
 export type Truncated1 = boolean;
 export type Revision5 = number;
 export type Markdown = string;
 export type Completed = number;
 export type Total = number;
+export type Todos1 = TodoItem[];
+export type Ownershiplane2 = string | null;
 export type Enabled = boolean;
 export type Availablerevision = string;
 export type Revision6 = string | null;
@@ -921,7 +938,7 @@ export interface HarnessSnapshot {
   problem: Problem1;
   agents: Agents3;
   workers: Workers;
-  status: Status2;
+  status: Status3;
   canvas: Canvas1;
   canvasVersion: Canvasversion;
   boardCount: Boardcount;
@@ -951,6 +968,8 @@ export interface GeneratedPersona {
   generationId: Generationid;
   avatarId: Avatarid;
   systemPrompt: Systemprompt;
+  ownershipLane?: Ownershiplane;
+  initialTodos?: Initialtodos;
 }
 export interface Worker {
   agentId: Agentid3;
@@ -975,6 +994,8 @@ export interface Worker {
   buildStop?: BuildStop | null;
   buildRecovery?: BuildRecovery | null;
   boardDeliveredThrough?: Boarddeliveredthrough;
+  ownershipLane?: Ownershiplane1;
+  todos?: Todos;
 }
 export interface TaskGap {
   task: Task;
@@ -998,13 +1019,19 @@ export interface BuildRecovery {
   lastProgressAt: Lastprogressat2;
   discoveryRemaining?: Discoveryremaining;
 }
+export interface TodoItem {
+  id: Id10;
+  content: Content;
+  status: Status2;
+  addedBy: Addedby;
+}
 export interface LeaseView {
   agentId: Agentid4;
   expiresAt: Expiresat;
   fencing: Fencing;
 }
 export interface Verification {
-  status: Status3;
+  status: Status4;
   checks: Checks;
   version: Version2;
   canvasVersion: Canvasversion1;
@@ -1042,6 +1069,8 @@ export interface ExperimentState {
   publicCheckProfile?: PublicCheckPin | null;
   appPlanLimits?: AppPlanLimits | null;
   buildApplicationChecks?: Buildapplicationchecks;
+  workspaceMode?: Workspacemode;
+  entryPath?: Entrypath;
 }
 export interface PlanningCompletion {
   agentId: Agentid6;
@@ -1070,19 +1099,19 @@ export interface FrozenExperiment {
   repositoryIntegration?: FrozenRepositoryIntegration | null;
 }
 export interface ArtifactCheck {
-  status: Status4;
+  status: Status5;
   detail: Detail;
   size: Size;
 }
 export interface PublicCheckSummary {
   checkId: Checkid;
-  status: Status5;
+  status: Status6;
   recordId: Recordid;
 }
 export interface AcceptanceCheck {
-  id: Id10;
+  id: Id11;
   revision: Revision2;
-  status: Status6;
+  status: Status7;
   detail: Detail1;
   feasible?: Feasible;
   optimalityGapMinutes?: Optimalitygapminutes;
@@ -1173,7 +1202,7 @@ export interface DeepSWEReviewAssignment {
   question: Question;
 }
 export interface DeepSWETask {
-  id: Id11;
+  id: Id12;
   datasetCommit: Datasetcommit;
   baseCommit: Basecommit;
   baseTree: Basetree;
@@ -1212,7 +1241,7 @@ export interface PublicCheckProfile {
   feedbackOnMerge?: Feedbackonmerge;
 }
 export interface PublicCheckCommand {
-  id: Id12;
+  id: Id13;
   argv: Argv;
 }
 export interface AppPlanLimits {
@@ -1232,7 +1261,7 @@ export interface RecordPage {
   hasMore: Hasmore;
 }
 export interface Record {
-  id: Id13;
+  id: Id14;
   sequence: Sequence1;
   kind: Kind3;
   agentId: Agentid10;
@@ -1305,11 +1334,14 @@ export interface ExperimentConfig {
   reasoningEffort?: Reasoningeffort3;
   teamGenerationId: Teamgenerationid;
   publicChecks?: Publicchecks2;
+  mode: Mode;
+  workspaceMode?: Workspacemode1;
+  autoGenerateTeam?: Autogenerateteam;
 }
 export interface CampaignSummary {
-  id: Id14;
+  id: Id15;
   name: Name5;
-  status: Status7;
+  status: Status8;
   createdAt: Createdat5;
 }
 export interface DeepSWEComparison {
@@ -1331,8 +1363,8 @@ export interface DeepSWERequest {
   condition: DeepSWECondition;
 }
 export interface DeepSWECampaign {
-  id: Id15;
-  status: Status8;
+  id: Id16;
+  status: Status9;
   error: Error2;
   manifest: DeepSWECampaignRequest;
   trials: Trials;
@@ -1354,7 +1386,7 @@ export interface CampaignTrial {
   condition: Condition;
   repeat: Repeat;
   sessionId: Sessionid;
-  status: Status9;
+  status: Status10;
   reward: Reward1;
   calls: Calls3;
   usage: Usage1 | null;
@@ -1387,8 +1419,10 @@ export interface DeepSWECatalogEntry {
   publicCheckProfile?: PublicCheckPin | null;
 }
 export interface TeamGeneration {
-  id: Id16;
+  id: Id17;
   agents: Agents10;
+  workspaceMode?: Workspacemode2;
+  entryPath?: Entrypath1;
 }
 export interface TeamGenerationRequest {
   problemId: Problemid2;
@@ -1405,9 +1439,9 @@ export interface RepositoryEntry {
   kind: Kind4;
 }
 export interface RepositoryFile {
-  status: Status10;
+  status: Status11;
   size: Size1;
-  content: Content;
+  content: Content1;
 }
 export interface RepositoryCommitDiff {
   patch: Patch;
@@ -1418,6 +1452,8 @@ export interface ExperimentTasks {
   markdown: Markdown;
   completed: Completed;
   total: Total;
+  todos?: Todos1;
+  ownershipLane?: Ownershiplane2;
 }
 export interface WorkspaceRuntime {
   enabled: Enabled;

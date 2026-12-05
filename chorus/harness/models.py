@@ -11,6 +11,8 @@ from chorus.llm.model_ids import DEEPSEEK_FLASH
 CUSTOM_PROBLEM_ID = "other"
 CUSTOM_STATEMENT_MAX_BYTES = 12_000
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
+WorkspaceMode = Literal["deliverables", "webapp"]
+ExperimentMode = Literal["council-v1", "experiment"]
 
 
 class Model(BaseModel):
@@ -35,6 +37,15 @@ class GeneratedPersona(Persona):
     generationId: str
     avatarId: str
     systemPrompt: str
+    ownershipLane: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    initialTodos: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
+class TodoItem(Model):
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    status: Literal["pending", "in_progress", "done"] = "pending"
+    addedBy: str | None = None
 
 
 class Problem(Model):
@@ -170,7 +181,7 @@ class Worker(Model):
     turnsStarted: int = 0
     turnsCompleted: int = 0
     currentTurnIndex: int = 0
-    state: Literal["queued", "running", "waiting_model", "waiting_lock", "paused", "finished", "capped", "failed"] = "queued"
+    state: Literal["queued", "running", "waiting_model", "waiting_lock", "paused", "idle", "finished", "capped", "failed"] = "queued"
     operationId: str = ""
     callsUsed: int = 0
     toolsUsed: int = 0
@@ -188,6 +199,8 @@ class Worker(Model):
     buildStop: BuildStop | None = Field(default=None, exclude_if=lambda value: value is None)
     buildRecovery: BuildRecovery | None = Field(default=None, exclude_if=lambda value: value is None)
     boardDeliveredThrough: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    ownershipLane: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    todos: list[TodoItem] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LeaseView(Model):
@@ -246,20 +259,34 @@ class TeamGenerationRequest(ExperimentBrief):
 class TeamGeneration(Model):
     id: str
     agents: list[GeneratedPersona] = Field(min_length=3, max_length=5)
+    workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
+    entryPath: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ExperimentConfig(ExperimentBrief):
-    participantIds: list[str] = Field(min_length=1, max_length=15)
+    participantIds: list[str] = Field(default_factory=list, max_length=15)
     model: str = DEEPSEEK_FLASH
     judgeModel: str | None = None
     reasoningEffort: ReasoningEffort | None = Field(default=None, exclude_if=lambda value: value is None)
     teamGenerationId: str | None = Field(default=None, max_length=36)
     publicChecks: CheckDigest | None = Field(default=None, exclude_if=lambda value: value is None)
+    mode: ExperimentMode = "council-v1"
+    workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
+    autoGenerateTeam: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def distinct_participants(self):
         if len(set(self.participantIds)) != len(self.participantIds):
             raise ValueError("Participants must be distinct.")
+        if self.autoGenerateTeam:
+            if self.mode != "council-v1":
+                raise ValueError("Auto-generating a team is only supported in council-v1 mode.")
+            if self.teamGenerationId is not None:
+                raise ValueError("Provide either teamGenerationId or autoGenerateTeam, not both.")
+            if self.participantIds:
+                raise ValueError("Leave participantIds empty when autoGenerateTeam is enabled.")
+        elif not self.participantIds:
+            raise ValueError("Choose at least one participant.")
         return self
 
 
@@ -304,6 +331,8 @@ class ExperimentTasks(Model):
     markdown: str
     completed: int
     total: int
+    todos: list[TodoItem] = Field(default_factory=list, exclude_if=lambda value: not value)
+    ownershipLane: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PlanningCompletion(Model):
@@ -568,12 +597,14 @@ class ExperimentState(Model):
     judgeAttempts: int = 0
     report: ExperimentReport | None = None
     judgeEvidenceRepair: JudgeEvidenceRepair | None = Field(default=None, exclude_if=lambda value: value is None)
-    rubric: Literal["application-v1", "deliverable-v1", "deepswe-v1"] = "application-v1"
+    rubric: Literal["application-v1", "deliverable-v1", "deepswe-v1", "council-v1"] = "application-v1"
     deliverablePlan: DeliverablePlan | None = None
     deepswe: DeepSWERun | None = None
     publicCheckProfile: PublicCheckPin | None = Field(default=None, exclude_if=lambda value: value is None)
     appPlanLimits: AppPlanLimits | None = Field(default=None, exclude_if=lambda value: value is None)
     buildApplicationChecks: list[BuildApplicationCheck] = Field(default_factory=list, exclude_if=lambda value: not value)
+    workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
+    entryPath: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HarnessSnapshot(Model):
@@ -588,7 +619,7 @@ class HarnessSnapshot(Model):
     problem: Problem
     agents: list[GeneratedPersona | Persona]
     workers: list[Worker]
-    status: Literal["ready", "running", "reviewing", "paused", "completed", "stopped", "stopping", "killed", "judge_failed", "verify_failed"] = "ready"
+    status: Literal["ready", "running", "idle", "reviewing", "paused", "completed", "stopped", "stopping", "killed", "judge_failed", "verify_failed"] = "ready"
     canvas: str = ""
     canvasVersion: int = 0
     boardCount: int = 0

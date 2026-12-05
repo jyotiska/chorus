@@ -11,6 +11,7 @@ const legacyClient = new ChorusClient();
 const statusLabels: Record<HarnessSnapshot["status"], string> = {
   completed: "Completed",
   running: "Running",
+  idle: "Idle",
   reviewing: "Reviewing",
   paused: "Paused",
   ready: "Ready",

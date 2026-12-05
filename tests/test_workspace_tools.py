@@ -89,7 +89,7 @@ async def test_recovery_directs_dirty_work_through_commit_pr_and_merge(store, mo
     service = HarnessService(store, provider)
     try:
         created = service.experiments.create(ExperimentConfig(
-            problemId="notion", participantIds=["general-agent"], model="qwen3.5:4b-mlx",
+            problemId="notion", participantIds=["general-agent"], model="qwen3.5:4b-mlx", mode="experiment",
         ))
         command(service, created.id, "start")
         final = await wait_until(service, created.id, lambda state: state.experiment.phase == "judge" or state.status == "paused", timeout=20)
@@ -137,7 +137,7 @@ async def test_build_recovery_exhausts_inspection_allowance_without_resetting_de
 
     service = HarnessService(store, provider)
     try:
-        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"]))
+        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"], mode="experiment"))
         command(service, run.id, "start")
         final = await wait_until(service, run.id, lambda state: state.status == "paused")
         assert final.workers[0].buildStop.reason == "reported_blocker"
@@ -199,7 +199,7 @@ async def test_repeated_recovery_escalates_to_publication_and_preserves_the_draf
 
     service = HarnessService(store, provider)
     try:
-        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"]))
+        run = service.experiments.create(ExperimentConfig(problemId="notion", participantIds=["general-agent"], mode="experiment"))
         def use_legacy_recovery(current):
             current.engineVersion = current.engineVersion.replace(APP_VERSION, "")
             current.promptVersion = current.promptVersion.replace(APP_VERSION, "")

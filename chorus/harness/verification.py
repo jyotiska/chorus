@@ -9,10 +9,13 @@ from chorus.harness.models import Problem, Verification
 def validate(value, schema, path="answer"):
     kind = schema["type"]
     if kind == "object":
-        if not isinstance(value, dict) or set(value) != set(schema["required"]):
-            raise ValueError(f"{path}: expected exactly {', '.join(schema['required'])}.")
+        required = set(schema.get("required", ()))
+        allowed = set(schema["properties"])
+        if not isinstance(value, dict) or not required <= set(value) or not set(value) <= allowed:
+            raise ValueError(f"{path}: expected {', '.join(schema.get('required', ()))} (allowed: {', '.join(schema['properties'])}).")
         for key, spec in schema["properties"].items():
-            validate(value[key], spec, f"{path}.{key}")
+            if key in value:
+                validate(value[key], spec, f"{path}.{key}")
     elif kind == "array":
         if not isinstance(value, list) or len(value) > 100:
             raise ValueError(f"{path}: expected an array of at most 100 entries.")

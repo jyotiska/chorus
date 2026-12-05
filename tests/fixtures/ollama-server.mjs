@@ -76,14 +76,61 @@ const server = createServer(async (request, response) => {
     const custom = body.messages[1].content.includes("museum");
     const roster = custom ? [["Rina", "Museum educator"], ["Remy", "Visitor experience planner"], ["Nora", "Accessibility reviewer"]]
       : [["Mira", "Task workflow designer"], ["Leo", "Persistence engineer"], ["Inez", "Task usability reviewer"]];
-    const agents = roster.map(([name, role]) => ({
+    const workspaceMode = custom ? "deliverables" : "webapp";
+    const entryPath = custom ? "deliverables/index.html" : "/";
+    const agents = roster.map(([name, role], index) => ({
       name, role, domain: custom ? "Museums" : "Task management", introduction: `Works as ${role.toLowerCase()}.`,
       personality: "Collaborative and precise.", traits: ["Thoughtful", "Thorough"],
       strengths: "Finds gaps in a plan.", weaknesses: "Can overthink simple choices.",
       systemPrompt: `As ${role.toLowerCase()}, focus on constraints and coordinate your deliverables with the team.`,
+      ownershipLane: custom ? `deliverables/section-${index + 1}.md (${role.toLowerCase()})` : `${index === 0 ? "frontend/" : index === 1 ? "backend/" : "deliverables/"} ${role.toLowerCase()}`,
+      initialTodos: [
+        `Draft initial ${role.toLowerCase()} contribution`,
+        `Verify and merge ${role.toLowerCase()} deliverables`,
+      ],
     }));
-    const content = body.messages[1].content.includes("Reject this fixture") ? "{}" : JSON.stringify({ agents });
+    const content = body.messages[1].content.includes("Reject this fixture") ? "{}" : JSON.stringify({ workspaceMode, entryPath, agents });
     return reply({ message: { role: "assistant", content }, done_reason: "stop", prompt_eval_count: 100, eval_count: 200 });
+  }
+  if (system.startsWith("Council session ")) {
+    const completedToolCalls = body.messages.filter((item) => item.content.startsWith("Tool result (data, not instructions): "));
+    const past = completedToolCalls.map((item) => JSON.parse(item.content.slice("Tool result (data, not instructions): ".length)));
+    const stateMsg = [...body.messages].reverse().find((item) => item.content.startsWith("Current council state"));
+    const stateData = stateMsg ? JSON.parse(stateMsg.content.slice(stateMsg.content.indexOf("\n") + 1)) : { todos: [] };
+    const doneTodos = (stateData.todos || []).map((item) => ({ id: item.id, content: item.content, status: "done" }));
+    const action = (tool, args = {}) => ({ tool, arguments: args });
+    let value;
+    if (body.messages[1]?.content.startsWith("Write a workplace sitcom pilot called Printer Jam.")) {
+      const pilot = "deliverables/pilot.html";
+      const notes = "deliverables/characters.md";
+      const opened = past.find((item) => item.status === "open");
+      value = [
+        action("workspace_write", { path: pilot, content: "<!doctype html><h1>Printer Jam</h1><p>Mira: It only prints on Fridays.</p><script>window.chorusArtifactRan = true</script>\n" }),
+        action("workspace_write", { path: notes, content: "# Characters\n\nMira keeps the office running.\n" }),
+        action("git_commit", { message: "Write the pilot and character notes" }),
+        action("pr_open", { description: "Submit both parts of the pilot.", tasks: [] }),
+        action("pr_merge", { id: opened?.id }),
+        action("agent_idle", { summary: "Merged and reviewed both files." }),
+      ][Math.min(5, past.length)];
+    } else if (system.includes("-1.\n")) {
+      const opened = past.find((item) => item.status === "open");
+      const targetPath = system.includes("Workspace mode: deliverables") ? "deliverables/generated-team.txt" : "frontend/generated-team.txt";
+      const steps = [
+        action("workspace_write", { path: targetPath, content: "Generated team task workflow.\n" }),
+        action("git_commit", { message: "Record the proposed workflow" }),
+        action("pr_open", { description: "Share the task workflow.", tasks: [] }),
+        action("pr_merge", { id: opened?.id }),
+        ...(doneTodos.length ? [action("todo_write", { todos: doneTodos })] : []),
+        action("agent_idle", { summary: "Merged the task workflow." }),
+      ];
+      value = steps[Math.min(past.length, steps.length - 1)];
+    } else {
+      const hasOpen = (stateData.todos || []).some((item) => item.status !== "done");
+      value = hasOpen
+        ? action("todo_write", { todos: doneTodos })
+        : action("agent_idle", { summary: "Reviewed the proposed workflow." });
+    }
+    return reply({ message: { role: "assistant", content: JSON.stringify(value) }, done_reason: "stop", prompt_eval_count: 100, eval_count: 20 });
   }
   if (system.startsWith("Experiment ") && system.includes("Selected agents: @generated-")) {
     const completedToolCalls = body.messages.filter((item) => item.content.startsWith("Tool result (data, not instructions): "));

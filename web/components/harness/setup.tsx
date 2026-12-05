@@ -147,7 +147,7 @@ export function Launcher({
     generationRequest.current?.abort();
     generationRequest.current = null;
   }, []);
-  const judging = experiment || judge;
+  const judging = !experiment && judge;
   const selectedModel = catalog.models.find((item) => item.id === model);
   const selectedJudgeModel = catalog.models.find(
     (item) => item.id === (judgeModel ?? model),
@@ -167,6 +167,18 @@ export function Launcher({
   const usingGenerated = selected.some((agent) => "generationId" in agent);
   const statement = custom ? customStatement : problem.statement;
   const staleTeam = usingGenerated && (generated?.problemId !== problem.id || generated.statement !== statement);
+  const inferredWorkspaceMode =
+    usingGenerated && !staleTeam && generated?.team.workspaceMode
+      ? generated.team.workspaceMode
+      : custom
+        ? "deliverables"
+        : "webapp";
+  const inferredEntryPath =
+    usingGenerated && !staleTeam && generated?.team.entryPath
+      ? generated.team.entryPath
+      : inferredWorkspaceMode === "deliverables"
+        ? "deliverables/index.html"
+        : "/";
   const invalidCap =
     !experiment &&
     (!Number.isInteger(Number(cap)) || Number(cap) < 1 || Number(cap) > 100);
@@ -258,18 +270,20 @@ export function Launcher({
     setBusy(true);
     setError("");
     try {
-      const selection = {
-        problemId: problem.id,
-        participantIds: roster,
-        model,
-        judgeModel,
-      };
       const run = experiment
-        ? await harness.createExperiment({ ...selection, ...(custom ? { customStatement } : {}),
+        ? await harness.createExperiment({
+            problemId: problem.id,
+            participantIds: roster,
+            model,
+            ...(custom ? { customStatement } : {}),
             ...(usingGenerated && generated ? { teamGenerationId: generated.team.id } : {}),
-            ...(publicChecks && checkProfile ? { publicChecks: checkProfile.digest } : {}) })
+            ...(publicChecks && checkProfile ? { publicChecks: checkProfile.digest } : {}),
+          })
         : await harness.createRun({
-            ...selection,
+            problemId: problem.id,
+            participantIds: roster,
+            model,
+            judgeModel,
             adversaryIds: adversaries,
             maxTurnsPerAgent: Number(cap),
             judgeEnabled: judge,
@@ -299,8 +313,8 @@ export function Launcher({
     <section className={appExperiment ? "launcher app-source" : "launcher"}>
       {appExperiment && (
         <p className="setup-intro">
-          Describe the work, choose a team and models, then start. Agents plan together in SPEC.md,
-          build in their own worktrees, and a judge reviews the merged result.
+          Describe the work, generate or choose a council, then start. Agents jump directly into
+          building in isolated Git worktrees with native todo lists and coordinate on the Board.
         </p>
       )}
       <div className={appExperiment ? "setup-layout" : "setup-single"}>
@@ -373,7 +387,7 @@ export function Launcher({
                   {"generationId" in agent ? (
                     <button type="button" className="generated-agent-preview" aria-label={`View ${agent.name} profile`} onClick={() => setProfile(agent)}>
                       {agent.name}
-                      <small>{agent.role}</small>
+                      <small>{agent.role}{"ownershipLane" in agent && agent.ownershipLane ? ` · ${agent.ownershipLane}` : ""}</small>
                     </button>
                   ) : <span>{agent.name}</span>}
                 </li>
@@ -404,7 +418,7 @@ export function Launcher({
       </div>
       {source === "app" && <div className={appExperiment ? "setup-aside" : "setup-settings"}>
       <section className="run-settings" aria-labelledby="model-heading">
-        {experiment ? <h2 id="model-heading">Models</h2> : (
+        {experiment ? <h2 id="model-heading">Model</h2> : (
           <h3 id="model-heading"><SlidersHorizontal /> Run settings</h3>
         )}
         <div className={experiment ? "settings-fields experiment-settings-fields" : "settings-fields"}>
@@ -418,7 +432,7 @@ export function Launcher({
             note={selectedModel?.compatibilityNote}
             options={modelOptions}
           />
-          {experiment ? judgePicker : (
+          {!experiment && (
             <label>
               Turns per agent
               <input
@@ -457,8 +471,13 @@ export function Launcher({
       {appExperiment && (
         <dl className="setup-summary" aria-label="Run summary">
           <div><dt>Team</dt><dd>{selected.length} selected</dd></div>
-          <div><dt>Phases</dt><dd><span>Plan</span><span>Build</span><span>Judge</span></dd></div>
-          <div><dt>Workspace</dt><dd>One Git worktree per agent</dd></div>
+          <div><dt>Engine</dt><dd>Council · direct build</dd></div>
+          <div>
+            <dt>Workspace</dt>
+            <dd>
+              {inferredWorkspaceMode === "deliverables" ? "Deliverables" : "Web app"} · <code>{inferredEntryPath}</code>
+            </dd>
+          </div>
         </dl>
       )}
       <div className="launch-foot">

@@ -3,7 +3,7 @@ import type { HarnessRecord, HarnessSnapshot } from "../../lib/api/chorus/harnes
 
 test("Build results distinguish the latest measured revision from current main", async ({ page, request }) => {
   const response = await request.post("/api/chorus/v2/experiments", {
-    data: { problemId: "todoist", participantIds: ["frontend-engineer", "backend-engineer"], model: "qwen3.5:4b-mlx" },
+    data: { problemId: "todoist", participantIds: ["frontend-engineer", "backend-engineer"], model: "qwen3.5:4b-mlx", mode: "experiment" },
   });
   expect(response.status()).toBe(201);
   const run: HarnessSnapshot = await response.json();
@@ -37,7 +37,7 @@ test("Build results distinguish the latest measured revision from current main",
 
 test("experiment Results show the outcome, scannable scores and supporting records", async ({ page, request }) => {
   const response = await request.post("/api/chorus/v2/experiments", {
-    data: { problemId: "todoist", participantIds: ["frontend-engineer", "qa-engineer"], model: "qwen3.5:4b-mlx" },
+    data: { problemId: "todoist", participantIds: ["frontend-engineer", "qa-engineer"], model: "qwen3.5:4b-mlx", mode: "experiment" },
   });
   expect(response.status()).toBe(201);
   const run: HarnessSnapshot = await response.json();

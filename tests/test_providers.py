@@ -141,7 +141,7 @@ async def test_openai_plan_failures_keep_safe_guidance_and_provider_diagnostics_
         with caplog.at_level(logging.INFO, logger="chorus.model"):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
                 response = await client.post("/api/v2/experiments", json={
-                    "problemId": "todoist", "participantIds": ["frontend-engineer", "backend-engineer"], "model": "gpt-6-luna",
+                    "problemId": "todoist", "participantIds": ["frontend-engineer", "backend-engineer"], "model": "gpt-6-luna", "mode": "experiment",
                 })
                 assert response.status_code == 201
                 created = response.json()

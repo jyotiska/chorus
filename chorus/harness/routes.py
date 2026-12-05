@@ -14,6 +14,7 @@ from chorus.harness.models import (
     TeamGenerationRequest, TerminalTicket, UsageReport, WorkspaceAction, WorkspaceRuntime,
 )
 from chorus.harness.accounting import usage_report
+from chorus.harness.experiment import is_council, render_council_todos_markdown
 from chorus.harness.experiment_spec import checklist
 from chorus.services.errors import ChorusError
 
@@ -45,7 +46,7 @@ async def experiment_catalog(request: Request):
 
 @router.post("/experiments", response_model=HarnessSnapshot, status_code=201)
 async def create_experiment(request: Request, config: ExperimentConfig):
-    return service(request).experiments.create(config)
+    return await service(request).experiments.create_session(config)
 
 
 @router.post("/experiments/teams", response_model=TeamGeneration, status_code=201)
@@ -226,6 +227,17 @@ def agent_tasks(request: Request, sid: str, agent_id: str):
     agent = next((agent for agent in state.agents if agent.id == agent_id), None)
     if state.experiment is None or agent is None:
         raise ChorusError("NOT_FOUND", "Agent task list not found.", 404)
+    if is_council(state):
+        worker = next(item for item in state.workers if item.agentId == agent_id)
+        todos = worker.todos
+        return ExperimentTasks(
+            revision=state.revision,
+            markdown=render_council_todos_markdown(todos),
+            completed=sum(1 for item in todos if item.status == "done"),
+            total=len(todos),
+            todos=todos,
+            ownershipLane=worker.ownershipLane,
+        )
     markdown = svc.experiments.spec.agent_tasks(state, agent)
     items = checklist(markdown)
     return ExperimentTasks(revision=state.canvasVersion, markdown=markdown,
@@ -241,7 +253,7 @@ PRIVATE_DURING_EXPERIMENT = {"summary", "conversation", "tool", "request", "outp
 
 
 def visible(state, kind):
-    return state.experiment is None or kind not in PRIVATE_DURING_EXPERIMENT or state.status in {"completed", "killed"}
+    return state.experiment is None or kind not in PRIVATE_DURING_EXPERIMENT or state.status in {"completed", "killed", "idle"}
 
 
 @router.get("/sessions/{sid}/records", response_model=RecordPage)
