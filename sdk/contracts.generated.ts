@@ -364,7 +364,8 @@ export type Id11 =
   | "app_services_start"
   | "typeform_response_roundtrip"
   | "linear_issue_status"
-  | "workshop_earliest_finish";
+  | "workshop_earliest_finish"
+  | "webapp_smoke";
 export type Revision2 = string;
 export type Status7 = "passed" | "failed" | "unavailable";
 export type Detail1 = string;
@@ -630,7 +631,16 @@ export type Size1 = number;
 export type Content1 = string | null;
 export type Patch = string;
 export type Truncated1 = boolean;
-export type Revision5 = number;
+export type Revision5 = string;
+export type Workspacemode3 = ("deliverables" | "webapp") | null;
+export type Entrypath2 = string | null;
+export type Path5 = string;
+export type Kind5 = "html" | "markdown" | "asset";
+export type Mime = string;
+export type Size2 = number;
+export type Files = DeliverablePreviewFile[];
+export type Truncated2 = boolean;
+export type Revision6 = number;
 export type Markdown = string;
 export type Completed = number;
 export type Total = number;
@@ -638,7 +648,7 @@ export type Todos1 = TodoItem[];
 export type Ownershiplane2 = string | null;
 export type Enabled = boolean;
 export type Availablerevision = string;
-export type Revision6 = string | null;
+export type Revision7 = string | null;
 export type State1 = "stopped" | "starting" | "running" | "failed";
 export type Error3 = string | null;
 export type Port = number;
@@ -874,6 +884,7 @@ export interface HarnessContracts {
   repositoryTree: RepositoryTree;
   repositoryFile: RepositoryFile;
   repositoryCommitDiff: RepositoryCommitDiff;
+  deliverablesPreview: DeliverablePreviewList;
   experimentTasks: ExperimentTasks;
   workspaceRuntime: WorkspaceRuntime;
   workspaceAction: WorkspaceAction;
@@ -1464,8 +1475,21 @@ export interface RepositoryCommitDiff {
   patch: Patch;
   truncated: Truncated1;
 }
-export interface ExperimentTasks {
+export interface DeliverablePreviewList {
   revision: Revision5;
+  workspaceMode: Workspacemode3;
+  entryPath: Entrypath2;
+  files: Files;
+  truncated: Truncated2;
+}
+export interface DeliverablePreviewFile {
+  path: Path5;
+  kind: Kind5;
+  mime: Mime;
+  size: Size2;
+}
+export interface ExperimentTasks {
+  revision: Revision6;
   markdown: Markdown;
   completed: Completed;
   total: Total;
@@ -1475,7 +1499,7 @@ export interface ExperimentTasks {
 export interface WorkspaceRuntime {
   enabled: Enabled;
   availableRevision: Availablerevision;
-  revision: Revision6;
+  revision: Revision7;
   state: State1;
   error: Error3;
   logs: Logs;

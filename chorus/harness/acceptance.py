@@ -17,6 +17,7 @@ STARTUP = "app_services_start"
 TYPEFORM = "typeform_response_roundtrip"
 LINEAR = "linear_issue_status"
 WORKSHOP = "workshop_earliest_finish"
+WEBAPP = "webapp_smoke"
 # The original workshop brief and its saved three-agent and solo role variants.
 WORKSHOP_BRIEFS = {
     "9d7a5ebdf5323a750e3306d71d99172cb4cdde77e43e18bde4b04f09abf4dc23",

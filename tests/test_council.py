@@ -968,3 +968,288 @@ async def test_council_board_channels_and_merge_service_pr_feed(tmp_path, starte
         assert len(http_general["records"]) == 1
         assert len(http_build["records"]) == 6
         assert len(http_all["records"]) == 7
+
+
+# ---------------------------------------------------------------------------
+# Milestone 3: Zero-Docker Deliverables Preview, Council Starters & Webapp Smoke
+# ---------------------------------------------------------------------------
+
+
+def test_deliverables_preview_api_entry_resolution_mime_and_sandbox_safety(tmp_path, starter):
+    async def provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Ready."))
+
+    db = str(tmp_path / "preview.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        created = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Create an interactive browser game and notes.",
+            "participantIds": ["frontend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+            "workspaceMode": "deliverables",
+        })
+        assert created.status_code == 201, created.text
+        snap = created.json()
+        sid = snap["id"]
+        svc = client.app.state.harness
+
+        # 1. Empty deliverables before first merge (.gitkeep excluded)
+        initial = client.get(f"/api/v2/sessions/{sid}/deliverables")
+        assert initial.status_code == 200
+        assert initial.json()["entryPath"] is None
+        assert initial.json()["files"] == []
+
+        # Activate running state so tool dispatch can commit/merge cleanly
+        def mark_running(current):
+            current.status = "running"
+            current.workers[0].state = "running"
+            current.generation = 1
+
+        svc.repo.change(sid, mark_running)
+
+        def call(name, **args):
+            return svc.experiments.handle(sid, "frontend-engineer", 1, "build", tool(name, **args), str(uuid4()))
+
+        # 2. First merge: Markdown only -> entryPath falls back to first .md
+        assert "error" not in call("workspace_write", path="deliverables/notes.md", content="# Design Notes\n\n| A | B |\n| - | - |\n| 1 | 2 |\n")
+        assert "error" not in call("git_commit", message="Add markdown notes")
+        pr1 = call("pr_open", description="Add notes", tasks=[])
+        m1 = call("pr_merge", id=pr1["id"])
+        assert m1["status"] == "merged"
+
+        md_list = client.get(f"/api/v2/sessions/{sid}/deliverables").json()
+        assert md_list["revision"] == m1["mergedCommit"]
+        assert md_list["entryPath"] == "deliverables/notes.md"
+        assert [(f["path"], f["kind"], f["mime"]) for f in md_list["files"]] == [
+            ("deliverables/notes.md", "markdown", "text/markdown; charset=utf-8"),
+        ]
+
+        # 3. Second merge: Multi-file HTML + ES module + CSS + JSON + SVG
+        assert "error" not in call(
+            "workspace_write",
+            path="deliverables/index.html",
+            content='<!doctype html><link rel="stylesheet" href="./styles.css"><script type="module" src="./game.js"></script><h1>Game</h1>\n',
+        )
+        assert "error" not in call("workspace_write", path="deliverables/game.js", content='export const score = 42;\n')
+        assert "error" not in call("workspace_write", path="deliverables/styles.css", content="body { color: #111; }\n")
+        assert "error" not in call("workspace_write", path="deliverables/data.json", content='{"level": 1}\n')
+        assert "error" not in call("workspace_write", path="deliverables/icon.svg", content='<svg xmlns="http://www.w3.org/2000/svg"></svg>\n')
+        assert "error" not in call("git_commit", message="Add multi-file HTML deliverable")
+        pr2 = call("pr_open", description="Add HTML game", tasks=[])
+        m2 = call("pr_merge", id=pr2["id"])
+        assert m2["status"] == "merged"
+        rev2 = m2["mergedCommit"]
+
+        listed = client.get(f"/api/v2/sessions/{sid}/deliverables").json()
+        assert listed["revision"] == rev2
+        assert listed["entryPath"] == "deliverables/index.html"
+        assert {item["path"]: item["mime"] for item in listed["files"]} == {
+            "deliverables/index.html": "text/html; charset=utf-8",
+            "deliverables/game.js": "application/javascript; charset=utf-8",
+            "deliverables/styles.css": "text/css; charset=utf-8",
+            "deliverables/data.json": "application/json; charset=utf-8",
+            "deliverables/icon.svg": "image/svg+xml",
+            "deliverables/notes.md": "text/markdown; charset=utf-8",
+        }
+
+        # Verify HTML blob headers: strict CSP sandbox + CORS + no-referrer + nosniff
+        html_resp = client.get(f"/api/v2/sessions/{sid}/preview/{rev2}/deliverables/index.html")
+        assert html_resp.status_code == 200
+        assert html_resp.headers["content-type"] == "text/html; charset=utf-8"
+        assert html_resp.headers["content-security-policy"] == "sandbox allow-scripts allow-downloads"
+        assert html_resp.headers["access-control-allow-origin"] == "*"
+        assert html_resp.headers["cross-origin-resource-policy"] == "cross-origin"
+        assert html_resp.headers["x-content-type-options"] == "nosniff"
+        assert html_resp.headers["referrer-policy"] == "no-referrer"
+
+        # Opaque origin ("Origin: null" from sandboxed iframe) MUST work for preview GETs...
+        js_resp = client.get(
+            f"/api/v2/sessions/{sid}/preview/{rev2}/deliverables/game.js",
+            headers={"Origin": "null"},
+        )
+        assert js_resp.status_code == 200
+        assert js_resp.headers["content-type"] == "application/javascript; charset=utf-8"
+        assert js_resp.headers["access-control-allow-origin"] == "*"
+        assert "export const score = 42;" in js_resp.text
+
+        # ...and MUST be blocked with 403 on Chorus control API routes!
+        blocked_read = client.get(f"/api/v2/sessions/{sid}", headers={"Origin": "null"})
+        assert blocked_read.status_code == 403
+        blocked_post = client.post(
+            f"/api/v2/sessions/{sid}/board",
+            json={"text": "evil"},
+            headers={"Origin": "null"},
+        )
+        assert blocked_post.status_code == 403
+
+        # Security boundary: reject paths outside deliverables/, traversal, and invalid revisions
+        outside = client.get(f"/api/v2/sessions/{sid}/preview/{rev2}/README.md")
+        assert outside.status_code == 403
+        traversal = client.get(f"/api/v2/sessions/{sid}/preview/{rev2}/deliverables/%2e%2e/secret.txt")
+        assert traversal.status_code in {400, 403, 404}
+        bad_rev = client.get(f"/api/v2/sessions/{sid}/preview/not-a-sha/deliverables/index.html")
+        assert bad_rev.status_code == 400
+        missing = client.get(f"/api/v2/sessions/{sid}/preview/{rev2}/deliverables/missing.js")
+        assert missing.status_code == 404
+
+        # Preferred entryPath overrides deliverables/index.html when present
+        svc.repo.change(sid, lambda s: setattr(s.experiment, "entryPath", "deliverables/notes.md"))
+        preferred = client.get(f"/api/v2/sessions/{sid}/deliverables").json()
+        assert preferred["entryPath"] == "deliverables/notes.md"
+
+
+def test_council_webapp_uses_council_starters_while_legacy_uses_starters(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHORUS_EXPERIMENT_SCAFFOLD", raising=False)
+    monkeypatch.setenv("CHORUS_EXPERIMENT_ROOT", str(tmp_path / "runs"))
+
+    async def provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Ready."))
+
+    db = str(tmp_path / "starters.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        # 1. council-v1 webapp uses bundled chorus/harness/council_starters
+        council_resp = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["frontend-engineer", "backend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+            "workspaceMode": "webapp",
+        })
+        assert council_resp.status_code == 201, council_resp.text
+        council_repo = Path(council_resp.json()["experiment"]["repository"]["path"])
+        fe_pkg = json.loads((council_repo / "frontend/package.json").read_text())
+        be_pkg = json.loads((council_repo / "backend/package.json").read_text())
+        assert "react" in fe_pkg["dependencies"] and "lucide-react" in fe_pkg["dependencies"]
+        assert "vite" in fe_pkg["devDependencies"] and "tailwindcss" in fe_pkg["devDependencies"]
+        assert (council_repo / "frontend/vite.config.ts").is_file()
+        assert (council_repo / "frontend/package-lock.json").is_file()
+        assert "express" in be_pkg["dependencies"]
+        assert (council_repo / "backend/package-lock.json").is_file()
+        assert "node:sqlite" in (council_repo / "backend/db.mjs").read_text()
+
+        # 2. Legacy experiment mode STILL uses chorus/harness/starters unchanged
+        legacy_resp = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["general-agent"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "experiment",
+        })
+        assert legacy_resp.status_code == 201, legacy_resp.text
+        legacy_repo = Path(legacy_resp.json()["experiment"]["repository"]["path"])
+        assert (legacy_repo / "frontend/server.mjs").is_file()
+        assert not (legacy_repo / "frontend/vite.config.ts").exists()
+        legacy_be = json.loads((legacy_repo / "backend/package.json").read_text())
+        assert not legacy_be.get("dependencies")
+
+    # 3. Doctor verifies council starters alongside legacy starters
+    from chorus.cli.doctor import inspect_setup
+
+    checks = dict((label, ok) for ok, label in inspect_setup())
+    assert checks.get("Frontend and backend starters are available") is True
+    assert checks.get("Council web app starters (Vite/React/Express) are available") is True
+
+
+def test_council_instructions_craft_guidance_and_webapp_stack(tmp_path, starter):
+    async def provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Done."))
+
+    db = str(tmp_path / "instructions.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        svc = client.app.state.harness
+        deliv = client.post("/api/v2/experiments", json={
+            "problemId": "other",
+            "customStatement": "Build a retro arcade game.",
+            "participantIds": ["frontend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+            "workspaceMode": "deliverables",
+        }).json()
+        deliv_prompt = svc.experiments.council_instructions(svc.repo.get(deliv["id"]), "frontend-engineer")
+        assert "requestAnimationFrame" in deliv_prompt
+        assert "WebAudio" in deliv_prompt
+        assert "localStorage" in deliv_prompt and "try/catch" in deliv_prompt
+        assert "CSS custom properties" in deliv_prompt
+
+        webapp = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["frontend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+            "workspaceMode": "webapp",
+        }).json()
+        webapp_prompt = svc.experiments.council_instructions(svc.repo.get(webapp["id"]), "frontend-engineer")
+        assert "Vite + React 19 + Tailwind CSS + Lucide Icons" in webapp_prompt
+        assert "Express 5 + Node 24 built-in node:sqlite" in webapp_prompt
+        assert "app_checks_run" in webapp_prompt and "app_checks_read" in webapp_prompt
+
+
+@pytest.mark.asyncio
+async def test_council_webapp_app_checks_pass_fail_and_graceful_unavailable(tmp_path, starter, monkeypatch):
+    monkeypatch.delenv("CHORUS_RUNTIME_SOCKET", raising=False)
+    from chorus.harness.experiment_tools import tool_schema
+
+    async def provider(model, messages, **options):
+        return result(tool("agent_idle", summary="Done."))
+
+    db = str(tmp_path / "app-checks.sqlite3")
+    with TestClient(create_app(db, provider, pacing=0)) as client:
+        svc = client.app.state.harness
+        assert "app_checks_run" not in tool_schema("build", council=True, workspace_mode="deliverables", app_checks=False)
+
+        webapp = client.post("/api/v2/experiments", json={
+            "problemId": "todoist",
+            "participantIds": ["frontend-engineer"],
+            "model": "qwen3.5:4b-mlx",
+            "mode": "council-v1",
+            "workspaceMode": "webapp",
+        }).json()
+        sid = webapp["id"]
+        assert "app_checks_run" in tool_schema("build", council=True, workspace_mode="webapp", app_checks=True)
+        assert "app_checks_read" in tool_schema("build", council=True, workspace_mode="webapp", app_checks=True)
+
+        svc.repo.change(sid, lambda s: (setattr(s, "status", "running"), setattr(s.workers[0], "state", "running"), setattr(s, "generation", 1)))
+        main_sha = svc.repo.get(sid).experiment.repository.mainCommit
+
+        # 1. With CHORUS_RUNTIME_SOCKET unset, app_checks_run gracefully returns status="unavailable" without crashing
+        unavail = await svc.experiments.handle_participant(
+            sid, "frontend-engineer", 1, "build", tool("app_checks_run", commit=main_sha), str(uuid4()),
+        )
+        assert unavail["status"] == "unavailable"
+        assert "Docker Compose" in unavail["detail"]
+        assert unavail["check"]["startup"]["id"] == "webapp_smoke"
+
+        # 2. When runtime webapp_smoke succeeds, app_checks_run returns passed and persists it
+        async def passing_smoke(session_id, revision):
+            return {"revision": revision, "status": "passed", "detail": "Frontend built and loaded with zero console errors."}
+
+        svc.experiments.webapp_smoke = passing_smoke
+        passed = await svc.experiments.handle_participant(
+            sid, "frontend-engineer", 1, "build", tool("app_checks_run", commit=main_sha), str(uuid4()),
+        )
+        assert passed["status"] == "passed"
+        assert passed["current"] is True
+        assert passed["check"]["startup"]["id"] == "webapp_smoke"
+        assert passed["check"]["startup"]["status"] == "passed"
+
+        read_back = svc.experiments.handle(sid, "frontend-engineer", 1, "build", tool("app_checks_read"), str(uuid4()))
+        assert read_back["current"] is True
+        assert read_back["check"]["startup"]["status"] == "passed"
+
+        # 3. After a new merge with a failing smoke verdict, app_checks_run surfaces bounded diagnostics
+        svc.experiments.handle(sid, "frontend-engineer", 1, "build", tool("workspace_write", path="frontend/src/bad.ts", content="export const x = 1;\n"), str(uuid4()))
+        svc.experiments.handle(sid, "frontend-engineer", 1, "build", tool("git_commit", message="Break app"), str(uuid4()))
+        pr = svc.experiments.handle(sid, "frontend-engineer", 1, "build", tool("pr_open", description="Update", tasks=[]), str(uuid4()))
+        merged = svc.experiments.handle(sid, "frontend-engineer", 1, "build", tool("pr_merge", id=pr["id"]), str(uuid4()))
+        new_sha = merged["mergedCommit"]
+
+        async def failing_smoke(session_id, revision):
+            return {"revision": revision, "status": "failed", "detail": "console.error: TypeError: Cannot read properties of undefined"}
+
+        svc.experiments.webapp_smoke = failing_smoke
+        failed = await svc.experiments.handle_participant(
+            sid, "frontend-engineer", 1, "build", tool("app_checks_run", commit=new_sha), str(uuid4()),
+        )
+        assert failed["status"] == "failed"
+        assert "console.error" in failed["detail"]
+        assert failed["check"]["startup"]["status"] == "failed"

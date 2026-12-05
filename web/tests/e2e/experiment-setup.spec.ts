@@ -1234,3 +1234,98 @@ test("council-v1 sticky Board composer, @ autocomplete, channel pills, and idle 
   await expect(board.locator('article[data-author="human"]')).toHaveCount(1);
   await expect(board.getByText(/Updated per human direction:/)).toBeVisible();
 });
+
+test("council-v1 zero-Docker deliverables Browser preview, sandbox isolation, Markdown fallback, and live merge reload", async ({ page, request }) => {
+  const createdResp = await request.post("/api/chorus/v2/experiments", {
+    data: {
+      problemId: "other",
+      customStatement: "Build an Orbit Dossier static preview with multi-file HTML, ES modules, CSS, JSON, and Markdown notes.",
+      participantIds: ["frontend-engineer"],
+      model: "qwen3.5:4b-mlx",
+      mode: "council-v1",
+      workspaceMode: "deliverables",
+    },
+  });
+  expect(createdResp.status()).toBe(201);
+  const created: HarnessSnapshot = await createdResp.json();
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(`/?session=${created.id}`);
+
+  // Browser is a first-class tab in Session views for council-v1
+  const nav = page.getByRole("navigation", { name: "Session views" });
+  const browserTab = nav.getByRole("button", { name: "Browser", exact: true });
+  await expect(browserTab).toBeVisible();
+  await browserTab.click();
+
+  // Zero-Docker empty state before first deliverable lands (never shows Docker Compose block or Run button)
+  const browserPane = page.getByRole("region", { name: "Browser workspace" });
+  await expect(browserPane.getByText("Waiting for council to merge the first deliverable into main…")).toBeVisible();
+  await expect(page.getByText(/Start Chorus with Docker Compose/)).toHaveCount(0);
+  await expect(browserPane.getByRole("button", { name: "Run", exact: true })).toHaveCount(0);
+
+  // Start the council so it writes & merges the multi-file HTML deliverable + Markdown notes
+  const startResp = await request.post(`/api/chorus/v2/sessions/${created.id}/commands`, {
+    data: { commandId: crypto.randomUUID(), action: "start", expectedRevision: created.revision },
+  });
+  expect(startResp.status()).toBe(200);
+
+  // Auto-reload (enabled by default) immediately renders the iframe and displays "Updated on main"
+  const iframe = browserPane.locator('iframe[title="Deliverable preview"]');
+  await expect(iframe).toBeVisible({ timeout: 20000 });
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
+  await expect(browserPane.getByText("Updated on main", { exact: true })).toBeVisible();
+
+  // Verify ES module + relative fetch("./data.json") + relative CSS + strict sandbox isolation inside iframe
+  const frame = page.frameLocator('iframe[title="Deliverable preview"]');
+  await expect(frame.getByRole("heading", { name: "Orbit Dossier v1" })).toBeVisible();
+  await expect(frame.locator("#module-status")).toHaveText("JSON loaded: mars-orbiter");
+  await expect(frame.locator("#sandbox-status")).toHaveText("parent-blocked: true; api-blocked: true");
+  const bg = await frame.locator("body").evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(bg).toBe("rgb(15, 23, 42)");
+
+  // Desktop / Mobile viewport toggle
+  const mobileBtn = browserPane.getByRole("button", { name: "Mobile", exact: true });
+  await mobileBtn.click();
+  await expect(mobileBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(iframe).toHaveClass(/runtime-frame-mobile/);
+  const mobileBox = await iframe.boundingBox();
+  expect(mobileBox!.width).toBeLessThanOrEqual(392);
+  await browserPane.getByRole("button", { name: "Desktop", exact: true }).click();
+
+  // Deliverable file switcher -> Markdown GFM preview
+  const fileSelect = browserPane.getByRole("combobox", { name: "Deliverable file" });
+  await fileSelect.selectOption("deliverables/notes.md");
+  const mdPreview = browserPane.getByRole("article", { name: "Markdown deliverable preview" });
+  await expect(mdPreview.getByRole("heading", { name: "Mission Notes" })).toBeVisible();
+  await expect(mdPreview.getByRole("cell", { name: "3.6 km/s" })).toBeVisible();
+
+  // Switch back to index.html and disable Auto-reload
+  await fileSelect.selectOption("deliverables/index.html");
+  await expect(frame.getByRole("heading", { name: "Orbit Dossier v1" })).toBeVisible();
+  const autoReloadBtn = browserPane.getByRole("button", { name: "Auto-reload", exact: true });
+  await expect(autoReloadBtn).toHaveAttribute("aria-pressed", "true");
+  await autoReloadBtn.click();
+  await expect(autoReloadBtn).toHaveAttribute("aria-pressed", "false");
+
+  // Wait for council to settle idle, then steer via human Board message to trigger a v2 merge on main
+  await expect.poll(async () => {
+    const snap = await (await request.get(`/api/chorus/v2/sessions/${created.id}`)).json();
+    return snap.status;
+  }, { timeout: 20000 }).toBe("idle");
+
+  const steerResp = await request.post(`/api/chorus/v2/sessions/${created.id}/board`, {
+    data: { text: "@all please update Orbit Dossier to v2", channel: "general" },
+  });
+  expect(steerResp.status()).toBe(201);
+
+  // With Auto-reload OFF, the preview stays on v1 and surfaces the 1-click reload pill
+  const reloadPill = browserPane.getByRole("button", { name: "Updated on main · Reload" });
+  await expect(reloadPill).toBeVisible({ timeout: 20000 });
+  await expect(frame.getByRole("heading", { name: "Orbit Dossier v1" })).toBeVisible();
+
+  // Clicking the 1-click reload pill loads v2 cleanly
+  await reloadPill.click();
+  await expect(frame.getByRole("heading", { name: "Orbit Dossier v2" })).toBeVisible({ timeout: 10000 });
+  await expect(frame.locator("#module-status")).toHaveText("JSON loaded: mars-orbiter");
+});

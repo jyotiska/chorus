@@ -333,6 +333,21 @@ class RepositoryCommitDiff(Model):
     truncated: bool
 
 
+class DeliverablePreviewFile(Model):
+    path: str
+    kind: Literal["html", "markdown", "asset"]
+    mime: str
+    size: int
+
+
+class DeliverablePreviewList(Model):
+    revision: str
+    workspaceMode: WorkspaceMode | None = None
+    entryPath: str | None = None
+    files: list[DeliverablePreviewFile]
+    truncated: bool = False
+
+
 class ExperimentTasks(Model):
     revision: int
     markdown: str
@@ -402,7 +417,7 @@ class ArtifactCheck(Model):
 
 class AcceptanceCheck(Model):
     id: Literal["todoist_inbox_create", "notion_page_create", "app_services_start", "typeform_response_roundtrip",
-                "linear_issue_status", "workshop_earliest_finish"]
+                "linear_issue_status", "workshop_earliest_finish", "webapp_smoke"]
     revision: str
     status: Literal["passed", "failed", "unavailable"]
     detail: str = Field(min_length=1, max_length=500)
@@ -809,6 +824,7 @@ class HarnessContracts(Model):
     repositoryTree: RepositoryTree
     repositoryFile: RepositoryFile
     repositoryCommitDiff: RepositoryCommitDiff
+    deliverablesPreview: DeliverablePreviewList
     experimentTasks: ExperimentTasks
     workspaceRuntime: WorkspaceRuntime
     workspaceAction: WorkspaceAction

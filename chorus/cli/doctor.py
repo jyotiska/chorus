@@ -38,4 +38,11 @@ def inspect_setup() -> list[tuple[bool, str]]:
         checks.append((True, "Frontend and backend starters are available"))
     except ChorusError as error:
         checks.append((False, str(error)))
+    council_bundled = root / "chorus/harness/council_starters"
+    council_scaffold = Path(os.environ.get("CHORUS_EXPERIMENT_SCAFFOLD", str(council_bundled)))
+    try:
+        validate_scaffold(council_scaffold)
+        checks.append((True, "Council web app starters (Vite/React/Express) are available"))
+    except ChorusError as error:
+        checks.append((False, str(error)))
     return checks

@@ -2,12 +2,13 @@
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 async function forward(request: Request, context: { params: Promise<{ path: string[] }> }) {
-  const origin = request.headers.get("origin");
-  if (origin && origin !== `${new URL(request.url).protocol}//${request.headers.get("host")}`) return Response.json({ error: "Origin is not allowed.", code: "FORBIDDEN", requestId: crypto.randomUUID() }, { status: 403 });
   const { path } = await context.params;
-  const base = process.env.CHORUS_API_URL || "http://127.0.0.1:43187";
   const version = path[0] === "v2" ? "v2" : "v1";
   const segments = version === "v2" ? path.slice(1) : path;
+  const previewRequest = request.method === "GET" && version === "v2" && segments[0] === "sessions" && segments[2] === "preview" && segments.length >= 5;
+  const origin = request.headers.get("origin");
+  if (!previewRequest && origin && origin !== `${new URL(request.url).protocol}//${request.headers.get("host")}`) return Response.json({ error: "Origin is not allowed.", code: "FORBIDDEN", requestId: crypto.randomUUID() }, { status: 403 });
+  const base = process.env.CHORUS_API_URL || "http://127.0.0.1:43187";
   const runtimeRequest = version === "v2" && segments[0] === "sessions" && segments[2] === "runtime";
   const host = request.headers.get("host") || "";
   if (runtimeRequest && (!/^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host) || request.headers.get("sec-fetch-site") === "cross-site")) {

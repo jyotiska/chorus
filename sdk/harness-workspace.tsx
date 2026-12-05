@@ -2274,6 +2274,7 @@ const acceptanceLabels = {
   typeform_response_roundtrip: "Form submission and response review",
   linear_issue_status: "Issue assignment and Kanban status",
   workshop_earliest_finish: "Workshop earliest finish",
+  webapp_smoke: "Web application smoke check",
 } as const;
 
 function FrozenPublication({ snapshot }: { snapshot: HarnessSnapshot }) {

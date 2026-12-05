@@ -6,8 +6,15 @@ FROM node:24-bookworm-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash ca-certificates git python3 && rm -rf /var/lib/apt/lists/*
 
+FROM base AS council-starter-deps
+WORKDIR /opt/chorus/council-starter-deps
+COPY chorus/harness/council_starters/frontend/package.json chorus/harness/council_starters/frontend/package-lock.json ./frontend/
+COPY chorus/harness/council_starters/backend/package.json chorus/harness/council_starters/backend/package-lock.json ./backend/
+RUN npm ci --prefix frontend && npm ci --prefix backend
+
 FROM base AS workspace
 COPY chorus/runtime/runner.py /opt/chorus/runner.py
+COPY --from=council-starter-deps /opt/chorus/council-starter-deps /opt/chorus/council-starter-deps
 ENV HOME=/tmp TERM=xterm-256color NPM_CONFIG_REGISTRY=http://127.0.0.1:4873 \
     NPM_CONFIG_AUDIT=false NPM_CONFIG_FUND=false
 WORKDIR /workspace
@@ -31,7 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=web-deps /app/web/node_modules/playwright-core /opt/chorus/node_modules/playwright-core
 COPY chorus/runtime/smoke-browser.mjs chorus/runtime/inbox-smoke.mjs \
-     chorus/runtime/notion-smoke.mjs chorus/runtime/typeform-smoke.mjs chorus/runtime/linear-smoke.mjs /opt/chorus/
+     chorus/runtime/notion-smoke.mjs chorus/runtime/typeform-smoke.mjs \
+     chorus/runtime/linear-smoke.mjs chorus/runtime/webapp-smoke.mjs /opt/chorus/
 COPY --chmod=0755 chorus/runtime/smoke-chromium.py /opt/chorus/smoke-chromium
 USER 1000:1000
 

@@ -68,7 +68,8 @@
             "app_services_start",
             "typeform_response_roundtrip",
             "linear_issue_status",
-            "workshop_earliest_finish"
+            "workshop_earliest_finish",
+            "webapp_smoke"
           ],
           "title": "Id",
           "type": "string"
@@ -1861,6 +1862,98 @@
       "title": "DeliverablePlan",
       "type": "object"
     },
+    "DeliverablePreviewFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "html",
+            "markdown",
+            "asset"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "mime": {
+          "title": "Mime",
+          "type": "string"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "mime",
+        "size"
+      ],
+      "title": "DeliverablePreviewFile",
+      "type": "object"
+    },
+    "DeliverablePreviewList": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        },
+        "workspaceMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "deliverables",
+                "webapp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspacemode"
+        },
+        "entryPath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypath"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DeliverablePreviewFile"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "revision",
+        "workspaceMode",
+        "entryPath",
+        "files",
+        "truncated"
+      ],
+      "title": "DeliverablePreviewList",
+      "type": "object"
+    },
     "ExperimentCatalog": {
       "additionalProperties": false,
       "properties": {
@@ -3172,6 +3265,9 @@
         "repositoryCommitDiff": {
           "$ref": "#/$defs/RepositoryCommitDiff"
         },
+        "deliverablesPreview": {
+          "$ref": "#/$defs/DeliverablePreviewList"
+        },
         "experimentTasks": {
           "$ref": "#/$defs/ExperimentTasks"
         },
@@ -3210,6 +3306,7 @@
         "repositoryTree",
         "repositoryFile",
         "repositoryCommitDiff",
+        "deliverablesPreview",
         "experimentTasks",
         "workspaceRuntime",
         "workspaceAction",

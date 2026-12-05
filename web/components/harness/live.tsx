@@ -138,6 +138,7 @@ export function LiveWorkspace({
     { id: "Board", label: "Board", icon: <MessagesSquare />, count: snapshot.boardCount },
     ...(!council && !sideVisible ? [{ id: "Canvas" as Tab, label: documentName, icon: <FileText /> }] : []),
     ...(experiment ? [{ id: "Repository" as Tab, label: "Repository", icon: <GitBranch /> }] : []),
+    ...(council ? [{ id: "Browser" as Tab, label: "Browser", icon: <Globe /> }] : []),
     ...(!council ? [{ id: "Results" as Tab, label: "Results", icon: <CheckCheck /> }] : []),
   ];
   const mod = modKey();
@@ -265,7 +266,7 @@ export function LiveWorkspace({
     ...mainTabs.map((item, index) => ({ id: `view-${item.id}`, group: "Views", label: item.label, icon: item.icon, keys: viewKey(index), hint: item.id === "Results" && finished ? outcome : undefined, run: view(item.id) })),
     ...(!council && sideVisible ? [{ id: "view-canvas", group: "Views", label: `${documentName} in side pane`, icon: <FileText />, run: () => showSideTab("Canvas") }] : []),
     ...(experiment && !deepswe ? [
-      { id: "view-browser", group: "Views", label: "Browser", icon: <Globe />, run: view("Browser") },
+      ...(!council ? [{ id: "view-browser", group: "Views", label: "Browser", icon: <Globe />, run: view("Browser") }] : []),
       { id: "view-terminal", group: "Views", label: "Terminal", icon: <Terminal />, run: view("Terminal") },
     ] : []),
     ...(sideAvailable ? [{ id: "side", group: "Views", label: sideLabel, icon: sideVisible ? <PanelRightClose /> : <PanelRightOpen />, keys: [mod, "\\"], run: () => chooseSide(!sideVisible) }] : []),
@@ -329,9 +330,11 @@ export function LiveWorkspace({
           </>}
           {experiment && !deepswe && <>
             <span className="inspect-divider" aria-hidden="true" />
-            <button aria-label="Browser" title="Browser" aria-pressed={tab === "Browser"} onClick={view("Browser")}>
-              <Globe />
-            </button>
+            {!council && (
+              <button aria-label="Browser" title="Browser" aria-pressed={tab === "Browser"} onClick={view("Browser")}>
+                <Globe />
+              </button>
+            )}
             <button aria-label="Terminal" title="Terminal" aria-pressed={tab === "Terminal"} onClick={view("Terminal")}>
               <Terminal />
             </button>
@@ -412,6 +415,8 @@ export function LiveWorkspace({
         )}
         {experiment && runtimeOpened && <RepositoryRuntime key={snapshot.id} id={snapshot.id}
           view={tab === "Browser" || tab === "Terminal" ? tab : null} terminalOpened={terminalOpened}
+          workspaceMode={experiment.workspaceMode ?? null}
+          mainCommit={experiment.frozen?.mainCommit ?? experiment.repository.mainCommit}
           runtimeReset={() => setTerminalOpened(false)} />}
         {sideVisible && (
           <aside className={`side-pane${effectiveSideTab === "Canvas" ? " tabs-only" : ""}`} aria-label="Side pane">
