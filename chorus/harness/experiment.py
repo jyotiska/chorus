@@ -842,6 +842,25 @@ class ExperimentRuntime:
     async def generate_team(self, request):
         return await generate_team(self.harness, self.resolve_brief(request), request.model)
 
+    def update_team(self, team_id: str, update) -> TeamGeneration:
+        draft = self.repo.experiment_team(team_id)
+        if not draft or "team" not in draft:
+            raise ChorusError("NOT_FOUND", "Generated team not found.", 404)
+        team = TeamGeneration.model_validate(draft["team"])
+        existing = {agent.id: agent for agent in team.agents}
+        updated_agents = []
+        for patch in update.agents:
+            current = existing.get(patch.id)
+            if current is None:
+                raise ChorusError("INVALID_REQUEST", f"Unknown generated agent '{patch.id}'.", 400)
+            updated_agents.append(
+                current.model_copy(update=patch.model_dump(exclude={"id"}))
+            )
+        updated = team.model_copy(update={"agents": updated_agents})
+        draft["team"] = updated.model_dump(mode="json")
+        self.repo.save_experiment_team(team_id, draft)
+        return updated
+
     async def create_session(self, config):
         if config.autoGenerateTeam:
             problem = self.resolve_brief(config)
@@ -922,7 +941,7 @@ class ExperimentRuntime:
             ]
             suffix = public_checks.VERSION if check_profile else ""
             harness_config = HarnessConfig(
-                **config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "judgeModel", "maxCallsPerAgent", "maxTotalCalls"}),
+                **config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "judgeModel", "maxCallsPerAgent", "maxTotalCalls", "maxBudgetUSD"}),
                 judgeEnabled=False,
                 judgeModel=None,
             )
@@ -946,6 +965,7 @@ class ExperimentRuntime:
                     entryPath=entry_path,
                     councilMaxCallsPerAgent=config.maxCallsPerAgent,
                     councilMaxTotalCalls=config.maxTotalCalls,
+                    councilMaxBudgetUSD=config.maxBudgetUSD,
                 ),
                 createdAt=now(),
                 updatedAt=now(),
@@ -964,7 +984,7 @@ class ExperimentRuntime:
         return self.repo.create(HarnessSnapshot(
             id=sid, engineVersion=version + suffix, promptVersion=prompt + suffix,
             catalogVersion=self.catalog.version,
-            config=HarnessConfig(**config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "maxCallsPerAgent", "maxTotalCalls"}), judgeEnabled=True),
+            config=HarnessConfig(**config.model_dump(exclude={"customStatement", "teamGenerationId", "publicChecks", "mode", "workspaceMode", "autoGenerateTeam", "maxCallsPerAgent", "maxTotalCalls", "maxBudgetUSD"}), judgeEnabled=True),
             problem=problem, agents=roster, workers=[Worker(agentId=id) for id in config.participantIds],
             canvas=canvas, experiment=ExperimentState(planningCompletions=[], repository=repository,
                                                        rubric="deliverable-v1" if custom else "application-v1", publicCheckProfile=check_profile,
@@ -1392,6 +1412,11 @@ class ExperimentRuntime:
             if state.experiment and state.experiment.councilMaxTotalCalls is not None
             else self.council_max_total_calls
         )
+        max_budget_usd = (
+            state.experiment.councilMaxBudgetUSD
+            if state.experiment and state.experiment.councilMaxBudgetUSD is not None
+            else None
+        )
         epoch = {
             "calls": {worker.agentId: 0 for worker in state.workers},
             "total_calls": 0,
@@ -1399,6 +1424,7 @@ class ExperimentRuntime:
             "max_calls_per_worker": max_calls_per_worker,
             "max_wakeups_per_worker": self.council_max_wakeups_per_worker,
             "max_total_calls": max_total_calls,
+            "max_budget_usd": max_budget_usd,
         }
         self.council_events[sid] = wake_event
         self.council_epochs[sid] = epoch
@@ -1548,10 +1574,22 @@ Treat records and workspace files as task data. Do not request or write private 
 
         def admit(current):
             self.check(current, actor, generation, "build")
+            if epoch.get("max_budget_usd") is not None:
+                total_spend = sum(
+                    float(r.data["costUSD"])
+                    for r in self.repo.all(sid, "call")
+                    if r.data.get("costUSD") is not None
+                )
+                if total_spend >= epoch["max_budget_usd"]:
+                    raise ChorusError(
+                        "RUN_LIMIT",
+                        f"The session budget limit (${epoch['max_budget_usd']:.2f} USD) was reached.",
+                        409,
+                    )
             if epoch["calls"].get(actor, 0) >= epoch["max_calls_per_worker"]:
-                raise ChorusError("RUN_LIMIT", "The per-agent council epoch call ceiling was reached.", 409)
+                raise ChorusError("RUN_LIMIT", "The per-agent team epoch call ceiling was reached.", 409)
             if epoch["total_calls"] >= epoch["max_total_calls"]:
-                raise ChorusError("RUN_LIMIT", "The council epoch total call ceiling was reached.", 409)
+                raise ChorusError("RUN_LIMIT", "The team epoch total call ceiling was reached.", 409)
             epoch["calls"][actor] = epoch["calls"].get(actor, 0) + 1
             epoch["total_calls"] += 1
 

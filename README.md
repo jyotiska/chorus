@@ -1,4 +1,10 @@
-# Chorus
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/svg/chorus-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo/svg/chorus-logo-light.svg" />
+    <img alt="Chorus" src="assets/logo/svg/chorus-logo-dark.svg" height="52" />
+  </picture>
+</p>
 
 Chorus is a harness that brings together teams of AI agents with different personalities, roles, and perspectives to work on a shared problem statement. I created it to study how these differences shape collaboration: how agents divide work, share information, challenge each other, resolve disagreements, and reach decisions.
 

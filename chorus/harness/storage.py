@@ -287,12 +287,20 @@ class Repository:
             else:
                 state.status = "paused"
                 if any(worker.state == "capped" for worker in state.workers):
-                    state.error = "Council paused after reaching the epoch safety ceiling. Send a Board message or resume to start a fresh epoch."
+                    budget_reasons = [
+                        worker.reason for worker in state.workers
+                        if worker.state == "capped" and worker.reason and "budget limit" in worker.reason.lower()
+                    ]
+                    state.error = (
+                        budget_reasons[0]
+                        if budget_reasons
+                        else "Team paused after reaching the epoch safety ceiling. Send a Board message or resume to start a fresh epoch."
+                    )
                 elif any(worker.state == "failed" for worker in state.workers):
                     reasons = [worker.reason for worker in state.workers if worker.state == "failed" and worker.reason]
-                    state.error = reasons[0] if reasons else "Council paused after a worker failed. Resume to retry."
+                    state.error = reasons[0] if reasons else "Team paused after a worker failed. Resume to retry."
                 else:
-                    state.error = "Council paused before all agents reached idle. Resume to continue."
+                    state.error = "Team paused before all agents reached idle. Resume to continue."
                 outcome = "paused"
             for record in records:
                 if db.get(HarnessRecordRow, (session_id, record.id)) is not None:

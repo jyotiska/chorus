@@ -15,6 +15,7 @@ export type DeepSWECatalog = H["deepsweCatalog"];
 export type HarnessConfig = H["config"];
 export type ExperimentConfig = H["experimentConfig"];
 export type TeamGeneration = H["teamGeneration"];
+export type GeneratedPersona = TeamGeneration["agents"][number];
 export type HarnessAction = H["command"]["action"];
 export type HarnessUsage = H["usage"];
 export type HarnessRecord = H["page"]["records"][number];
@@ -104,6 +105,7 @@ export class HarnessClient {
     autoGenerateTeam?: boolean;
     maxCallsPerAgent?: number;
     maxTotalCalls?: number;
+    maxBudgetUSD?: number;
   }): Promise<HarnessSnapshot> {
     return parse(await this.request("/experiments", {
       method: "POST",
@@ -116,6 +118,31 @@ export class HarnessClient {
     return parse(await this.request("/experiments/teams", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config),
       signal: AbortSignal.any([signal, AbortSignal.timeout(200_000)]),
+    }), "TeamGeneration");
+  }
+  async updateTeam(
+    teamId: string,
+    update: {
+      agents: Array<{
+        id: string;
+        name: string;
+        role: string;
+        domain: string;
+        introduction: string;
+        personality: string;
+        traits: string[];
+        strengths: string;
+        weaknesses: string;
+        systemPrompt: string;
+        ownershipLane?: string | null;
+        initialTodos: string[];
+      }>;
+    },
+  ): Promise<TeamGeneration> {
+    return parse(await this.request(`/experiments/teams/${encodeURIComponent(teamId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(update),
     }), "TeamGeneration");
   }
   async command(id: string, action: HarnessAction): Promise<HarnessSnapshot> {

@@ -301,7 +301,7 @@ function DeliverablesPreview({
         </div>
       ) : !activeFile ? (
         <div className="runtime-placeholder studio-browser-empty runtime-empty" role="status">
-          Waiting for council to merge the first deliverable into main…
+          Waiting for team to merge the first deliverable into main…
         </div>
       ) : activeFile.kind === "html" && previewUrl ? (
         <div className={`runtime-stage studio-browser-stage${viewport === "mobile" ? " runtime-stage-mobile" : ""}`}>

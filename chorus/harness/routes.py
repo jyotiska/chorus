@@ -11,7 +11,7 @@ from chorus.harness.campaign import checked_profile
 from chorus.harness.models import (
     BoardChannel, BoardPostResponse, CampaignSummary, DeepSWECatalog, DeepSWECatalogEntry, DeepSWECampaign, DeepSWECampaignRequest, DeepSWEComparison, DeepSWERequest, DeliverablePreviewList, ExperimentCatalog, ExperimentConfig, ExperimentTasks, ExperimentUsageReport, HarnessCatalog, HarnessCommand, HarnessConfig,
     HarnessSnapshot, HumanBoardPost, ModelInfo, Record, RecordPage, RepositoryCommitDiff, RepositoryFile, RepositoryTree, TeamGeneration,
-    TeamGenerationRequest, TerminalTicket, UsageReport, WorkspaceAction, WorkspaceRuntime,
+    TeamGenerationRequest, TeamGenerationUpdate, TerminalTicket, UsageReport, WorkspaceAction, WorkspaceRuntime,
 )
 from chorus.harness.accounting import usage_report
 from chorus.harness.experiment import is_council, render_council_todos_markdown
@@ -52,6 +52,11 @@ async def create_experiment(request: Request, config: ExperimentConfig):
 @router.post("/experiments/teams", response_model=TeamGeneration, status_code=201)
 async def create_experiment_team(request: Request, config: TeamGenerationRequest):
     return await service(request).experiments.generate_team(config)
+
+
+@router.post("/experiments/teams/{team_id}", response_model=TeamGeneration)
+async def update_experiment_team(request: Request, team_id: str, update: TeamGenerationUpdate):
+    return service(request).experiments.update_team(team_id, update)
 
 
 @router.get("/deepswe/catalog", response_model=DeepSWECatalog)

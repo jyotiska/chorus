@@ -94,7 +94,7 @@ function RailTime({ run, live }: { run: HarnessSnapshot; live: boolean }) {
 function railDetail(run: HarnessSnapshot) {
   const team = `${run.agents.length} ${run.agents.length === 1 ? "agent" : "agents"}`;
   if (!run.experiment?.deepswe && (run.experiment?.rubric === "council-v1" || run.engineVersion.startsWith("council-"))) {
-    const mode = run.experiment?.workspaceMode === "deliverables" ? "Deliverables" : "Council";
+    const mode = run.experiment?.workspaceMode === "deliverables" ? "Deliverables" : "Team";
     return `${mode} · ${team}`;
   }
   const phase = run.experiment?.phase;
@@ -109,12 +109,38 @@ function railGroup(run: HarnessSnapshot) {
 
 export function Mark() {
   return (
-    <span className="chorus-mark" aria-hidden="true">
-      <i />
-      <i />
-      <i />
-      <i />
-    </span>
+    <svg
+      className="chorus-mark"
+      viewBox="0 0 290 324"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M 58.12 33.68 A 232.5 232.5 0 0 0 58.12 290.32"
+        stroke="#3D5678"
+        strokeWidth="31"
+        strokeLinecap="round"
+      />
+      <path
+        d="M 141.80 20.95 A 179 179 0 0 0 141.80 303.05"
+        stroke="#55759E"
+        strokeWidth="31"
+        strokeLinecap="round"
+      />
+      <path
+        d="M 204.99 45.64 A 125.5 125.5 0 0 0 204.99 278.36"
+        stroke="#7698C2"
+        strokeWidth="31"
+        strokeLinecap="round"
+      />
+      <path
+        d="M 241.98 90.70 A 72 72 0 0 0 241.98 233.30"
+        stroke="#A1BDE0"
+        strokeWidth="31"
+        strokeLinecap="round"
+      />
+      <circle cx="252" cy="162" r="33" fill="#E5E2DA" />
+    </svg>
   );
 }
 
@@ -212,7 +238,7 @@ export function Shell({
   const [list, setList] = useState<HarnessSnapshot[]>([]);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [palette, setPalette] = useState(false);

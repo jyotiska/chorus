@@ -257,13 +257,42 @@ class TeamGenerationRequest(ExperimentBrief):
     model: str
 
 
+class TeamAgentUpdate(Model):
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    role: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    domain: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    introduction: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    personality: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    traits: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]] = Field(default_factory=list, max_length=8)
+    strengths: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    weaknesses: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    systemPrompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    ownershipLane: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)] | None = None
+    initialTodos: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]] = Field(default_factory=list, max_length=8)
+
+
+class TeamGenerationUpdate(Model):
+    agents: list[TeamAgentUpdate] = Field(min_length=1, max_length=10)
+
+    @model_validator(mode="after")
+    def distinct_agents(self):
+        if len({agent.id for agent in self.agents}) != len(self.agents):
+            raise ValueError("Agent IDs must be distinct.")
+        names = {" ".join(agent.name.casefold().split()) for agent in self.agents}
+        if len(names) != len(self.agents):
+            raise ValueError("Each agent needs a distinct name.")
+        return self
+
+
 class TeamGeneration(Model):
     id: str
-    agents: list[GeneratedPersona] = Field(min_length=3, max_length=5)
+    agents: list[GeneratedPersona] = Field(min_length=1, max_length=10)
     workspaceMode: WorkspaceMode | None = Field(default=None, exclude_if=lambda value: value is None)
     entryPath: str | None = Field(default=None, exclude_if=lambda value: value is None)
     councilMaxCallsPerAgent: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     councilMaxTotalCalls: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    councilMaxBudgetUSD: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class ExperimentConfig(ExperimentBrief):
@@ -278,13 +307,14 @@ class ExperimentConfig(ExperimentBrief):
     autoGenerateTeam: bool = Field(default=False, exclude_if=lambda value: not value)
     maxCallsPerAgent: int | None = Field(default=None, ge=1, le=500, exclude_if=lambda value: value is None)
     maxTotalCalls: int | None = Field(default=None, ge=1, le=2000, exclude_if=lambda value: value is None)
+    maxBudgetUSD: float | None = Field(default=None, gt=0, le=1000, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def distinct_participants(self):
         if len(set(self.participantIds)) != len(self.participantIds):
             raise ValueError("Participants must be distinct.")
-        if (self.maxCallsPerAgent is not None or self.maxTotalCalls is not None) and self.mode != "council-v1":
-            raise ValueError("Epoch call guardrails are only supported in council-v1 mode.")
+        if (self.maxCallsPerAgent is not None or self.maxTotalCalls is not None or self.maxBudgetUSD is not None) and self.mode != "council-v1":
+            raise ValueError("Budget and call guardrails are only supported in council-v1 mode.")
         if self.autoGenerateTeam:
             if self.mode != "council-v1":
                 raise ValueError("Auto-generating a team is only supported in council-v1 mode.")
@@ -629,6 +659,7 @@ class ExperimentState(Model):
     entryPath: str | None = Field(default=None, exclude_if=lambda value: value is None)
     councilMaxCallsPerAgent: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     councilMaxTotalCalls: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    councilMaxBudgetUSD: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class HarnessSnapshot(Model):

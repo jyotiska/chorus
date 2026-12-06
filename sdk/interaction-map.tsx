@@ -630,7 +630,7 @@ function buildGraphModel(
     const ownershipLane = asText(worker?.ownershipLane) || ("ownershipLane" in agent ? asText(agent.ownershipLane) : "");
     const roleLabel = agent.role && agent.role !== agent.name
       ? truncate(agent.role, 18)
-      : truncate(ownershipLane || "Council", 18);
+      : truncate(ownershipLane || "Team", 18);
 
     const prCounts = prsByAgent.get(agent.id) ?? { merged: 0, open: 0, refused: 0 };
     const agentNode: GraphNode = {

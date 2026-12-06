@@ -717,14 +717,14 @@ function CouncilBoardComposer({
           : "idle";
   const statusHint =
     snapshot.status === "running"
-      ? "Council is building — message to steer live"
+      ? "Team is building — message to steer live"
       : snapshot.status === "idle"
-        ? "Council is idle — message to wake agents"
+        ? "Team is idle — message to wake agents"
         : snapshot.status === "paused"
-          ? "Council is paused — message to wake agents and start a fresh epoch"
+          ? "Team is paused — message to wake agents and start a fresh epoch"
           : snapshot.status === "ready"
-            ? "Council is ready — message to start and steer agents"
-            : "This council session has ended";
+            ? "Team is ready — message to start and steer agents"
+            : "This team session has ended";
 
   const mentionMatch = useMemo(() => {
     if (menuDismissed || ended) return null;
@@ -740,8 +740,8 @@ function CouncilBoardComposer({
     if (!mentionMatch) return [];
     const q = mentionMatch.query.toLowerCase();
     const list: MentionOption[] = [];
-    if (!q || "all".startsWith(q) || "wake entire council".includes(q)) {
-      list.push({ kind: "all", token: "all", label: "@all", subtitle: "Wake entire council" });
+    if (!q || "all".startsWith(q) || "wake entire team".includes(q)) {
+      list.push({ kind: "all", token: "all", label: "@all", subtitle: "Wake entire team" });
     }
     for (const agent of snapshot.agents) {
       const lane = workerLane(snapshot, agent);
@@ -823,7 +823,7 @@ function CouncilBoardComposer({
   return (
     <form
       className={styles.boardComposer}
-      aria-label="Steer the council"
+      aria-label="Steer the team"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -855,8 +855,8 @@ function CouncilBoardComposer({
           <button
             type="button"
             className={`${styles.quickTag} ${styles.quickTagAll}`}
-            title="Wake entire council"
-            onClick={() => applyMention({ kind: "all", token: "all", label: "@all", subtitle: "Wake entire council" })}
+            title="Wake entire team"
+            onClick={() => applyMention({ kind: "all", token: "all", label: "@all", subtitle: "Wake entire team" })}
           >
             @all
           </button>
@@ -939,7 +939,7 @@ function CouncilBoardComposer({
         <textarea
           ref={textareaRef}
           className={styles.composerTextarea}
-          aria-label="Message the council"
+          aria-label="Message the team"
           aria-controls={showPopover ? listboxId : undefined}
           aria-autocomplete="list"
           rows={1}
@@ -948,8 +948,8 @@ function CouncilBoardComposer({
           value={draft}
           placeholder={
             ended
-              ? "Council session ended."
-              : "Steer the council… type @ to mention an agent or @all (untagged wakes everyone)"
+              ? "Team session ended."
+              : "Steer the team… type @ to mention an agent or @all (untagged wakes everyone)"
           }
           onChange={(event) => {
             setDraft(event.target.value);
@@ -1295,7 +1295,7 @@ function Board({
       {council && channelFilter === "build"
         ? "Pull request and build updates from @merge-service will appear here."
         : council && channelFilter === "general"
-          ? "No #general posts yet. Send a message below to steer the council."
+          ? "No #general posts yet. Send a message below to steer the team."
           : "Contributions will appear here as agents begin."}
     </p>}</div>
     {council && (
@@ -3040,9 +3040,9 @@ function CouncilAgentInspector({
     <section className={styles.councilInspector} aria-label={`${agent.name} inspector`}>
       <div className={styles.councilInspectorTopbar}>
         <button type="button" className={styles.councilBackBtn} onClick={close}>
-          <span aria-hidden="true">←</span> Council
+          <span aria-hidden="true">←</span> Team
         </button>
-        <div className={styles.councilSwitcher} role="group" aria-label="Switch council agent">
+        <div className={styles.councilSwitcher} role="group" aria-label="Switch team agent">
           {snapshot.agents.map((member) => {
             const memberWorker = snapshot.workers.find((item) => item.agentId === member.id);
             const memberWorking =

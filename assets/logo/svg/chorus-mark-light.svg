@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <title>Chorus</title>
+  <g id="chorus-mark">
+    <path d="M 147.30 94.97 A 291.75 291.75 0 0 0 147.30 417.03" stroke="#9EB8D6" stroke-width="35.13" stroke-linecap="round"/>
+    <path d="M 252.29 79.00 A 224.61 224.61 0 0 0 252.29 433.00" stroke="#7495BD" stroke-width="35.13" stroke-linecap="round"/>
+    <path d="M 331.59 109.99 A 157.48 157.48 0 0 0 331.59 402.01" stroke="#4D719E" stroke-width="35.13" stroke-linecap="round"/>
+    <path d="M 378.01 166.53 A 90.35 90.35 0 0 0 378.01 345.47" stroke="#2F4E75" stroke-width="35.13" stroke-linecap="round"/>
+    <circle cx="390.58" cy="256.00" r="40.15" fill="#141E2B"/>
+  </g>
+</svg>

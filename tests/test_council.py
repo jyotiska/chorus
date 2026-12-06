@@ -107,6 +107,22 @@ def council_team_payload(workspace_mode="deliverables", entry_path="deliverables
                     "Wire keyboard navigation and edge-case validation",
                 ],
             },
+            {
+                "name": "Samira Patel",
+                "role": "QA & Accessibility Reviewer",
+                "domain": "Quality Assurance",
+                "introduction": "Audits browser edge cases, semantics, and accessibility.",
+                "personality": "Thorough and constructive.",
+                "traits": ["Careful", "Methodical"],
+                "strengths": "Catching subtle UI regressions and contrast issues.",
+                "weaknesses": "Can be particular about edge cases.",
+                "systemPrompt": "Review deliverables for broken states, keyboard accessibility, and clarity.",
+                "ownershipLane": "deliverables/qa-notes.md verification and accessibility checks",
+                "initialTodos": [
+                    "Audit keyboard navigation and ARIA labels across deliverables",
+                    "Verify responsive layout and calculation edge cases",
+                ],
+            },
         ],
     }
 
@@ -137,7 +153,7 @@ def test_council_team_generation_infers_workspace_mode_lanes_and_todos(tmp_path,
         team = response.json()
         assert team["workspaceMode"] == "deliverables"
         assert team["entryPath"] == "deliverables/index.html"
-        assert len(team["agents"]) == 3
+        assert len(team["agents"]) == 4
         assert team["agents"][0]["ownershipLane"] == "deliverables/index.html structure and narrative sections"
         assert team["agents"][0]["initialTodos"] == [
             "Draft deliverables/index.html layout shell",
@@ -733,11 +749,12 @@ async def test_council_multi_agent_all_untagged_ready_and_invalid_state_board_po
         maya = next(a for a in created["agents"] if a["name"] == "Maya Lin")
         devon = next(a for a in created["agents"] if a["name"] == "Devon Brooks")
         priya = next(a for a in created["agents"] if a["name"] == "Priya Nair")
+        samira = next(a for a in created["agents"] if a["name"] == "Samira Patel")
 
         start_post = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "Focus on crisp dark visuals."})
         assert start_post.status_code == 201, start_post.text
         assert start_post.json()["record"]["data"]["mentionAll"] is True
-        assert set(start_post.json()["wokenAgentIds"]) == {maya["id"], devon["id"], priya["id"]}
+        assert set(start_post.json()["wokenAgentIds"]) == {maya["id"], devon["id"], priya["id"], samira["id"]}
         await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
         after_start = dict(calls_by_actor)
 
@@ -756,7 +773,7 @@ async def test_council_multi_agent_all_untagged_ready_and_invalid_state_board_po
         all_resp = client.post(f"/api/v2/sessions/{sid}/board", json={"text": "@all final QA pass please."})
         assert all_resp.status_code == 201
         assert all_resp.json()["record"]["data"]["mentionAll"] is True
-        assert set(all_resp.json()["wokenAgentIds"]) == {maya["id"], devon["id"], priya["id"]}
+        assert set(all_resp.json()["wokenAgentIds"]) == {maya["id"], devon["id"], priya["id"], samira["id"]}
         await wait_until(client.app.state.harness, sid, lambda s: s.status == "idle", timeout=8)
         assert all(calls_by_actor[a["id"]] == after_multi[a["id"]] + 1 for a in created["agents"])
 
