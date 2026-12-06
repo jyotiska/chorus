@@ -14,9 +14,9 @@ I also want to look beyond whether a team finishes a task. Does disagreement hel
 
 The goal is to understand when collaboration produces better work, what makes it succeed or fail, and whether the improvement is worth the time and cost. By varying tasks and teams and repeating comparisons, I hope to build evidence about when agent teams are useful, how they can be made more reliable, and when a simpler approach is enough.
 
-![Chorus experiment setup with a task brief, six selected agents, and model settings](docs/images/chorus-experiment-setup.png)
+![Chorus home screen with a prompt composer, model and reasoning controls, starter briefs, and Assemble team button](docs/images/chorus-home.jpg)
 
-*Choose a task, pick your team, and start an experiment.*
+*Describe what you want to build, assemble your agent team, and launch.*
 
 ## How Chorus is organized
 
