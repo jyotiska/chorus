@@ -1125,6 +1125,85 @@
         }
       }
     },
+    "/api/v2/experiments/teams/{team_id}": {
+      "post": {
+        "summary": "Update Experiment Team",
+        "operationId": "update_experiment_team_api_v2_experiments_teams__team_id__post",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamGenerationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamGeneration"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/deepswe/catalog": {
       "get": {
         "summary": "Deepswe Catalog",
@@ -5811,6 +5890,19 @@
               }
             ],
             "title": "Maxtotalcalls"
+          },
+          "maxBudgetUSD": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxbudgetusd"
           }
         },
         "additionalProperties": false,
@@ -6099,6 +6191,18 @@
               }
             ],
             "title": "Councilmaxtotalcalls"
+          },
+          "councilMaxBudgetUSD": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Councilmaxbudgetusd"
           }
         },
         "additionalProperties": false,
@@ -8353,6 +8457,111 @@
         ],
         "title": "TaskGap"
       },
+      "TeamAgentUpdate": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Role"
+          },
+          "domain": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Domain"
+          },
+          "introduction": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Introduction"
+          },
+          "personality": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Personality"
+          },
+          "traits": {
+            "items": {
+              "type": "string",
+              "maxLength": 80,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Traits"
+          },
+          "strengths": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Strengths"
+          },
+          "weaknesses": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Weaknesses"
+          },
+          "systemPrompt": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Systemprompt"
+          },
+          "ownershipLane": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 180,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ownershiplane"
+          },
+          "initialTodos": {
+            "items": {
+              "type": "string",
+              "maxLength": 240,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Initialtodos"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "role",
+          "domain",
+          "introduction",
+          "personality",
+          "strengths",
+          "weaknesses",
+          "systemPrompt"
+        ],
+        "title": "TeamAgentUpdate"
+      },
       "TeamGeneration": {
         "properties": {
           "id": {
@@ -8364,8 +8573,8 @@
               "$ref": "#/components/schemas/GeneratedPersona"
             },
             "type": "array",
-            "maxItems": 5,
-            "minItems": 3,
+            "maxItems": 10,
+            "minItems": 1,
             "title": "Agents"
           },
           "workspaceMode": {
@@ -8417,6 +8626,18 @@
               }
             ],
             "title": "Councilmaxtotalcalls"
+          },
+          "councilMaxBudgetUSD": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Councilmaxbudgetusd"
           }
         },
         "additionalProperties": false,
@@ -8456,6 +8677,25 @@
           "model"
         ],
         "title": "TeamGenerationRequest"
+      },
+      "TeamGenerationUpdate": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/TeamAgentUpdate"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Agents"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "agents"
+        ],
+        "title": "TeamGenerationUpdate"
       },
       "TerminalTicket": {
         "properties": {

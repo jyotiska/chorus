@@ -526,7 +526,7 @@ export function LiveWorkspace({
         <div className="board-pane" hidden={!showBoard}>
           {inSplit && (
             <>
-              <div className="studio-council-strip" aria-label="Council roster strip">
+              <div className="studio-council-strip" aria-label="Team roster strip">
                 <div className="studio-strip-avatars">
                   {snapshot.agents.map((agent) => {
                     const worker = snapshot.workers.find((item) => item.agentId === agent.id);
@@ -554,7 +554,7 @@ export function LiveWorkspace({
                   className="studio-strip-btn"
                   onClick={() => setDrawer("Participants")}
                 >
-                  Council
+                  Team
                 </button>
               </div>
               <div className="studio-split-map">
@@ -716,7 +716,7 @@ export function LiveWorkspace({
           aria-describedby="kill-description"
           role="alertdialog"
         >
-          <h2 id="kill-title">{council ? "Stop council session?" : "Kill experiment?"}</h2>
+          <h2 id="kill-title">{council ? "Stop team session?" : "Kill experiment?"}</h2>
           <p id="kill-description">Active work will stop. The repository and recorded activity will be preserved.</p>
           <form method="dialog">
             <button className="subtle-btn" autoFocus>Cancel</button>

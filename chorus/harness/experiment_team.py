@@ -76,7 +76,7 @@ class ProfileDraft(Model):
 class RosterDraft(Model):
     workspaceMode: WorkspaceMode | None = None
     entryPath: EntryPath | None = None
-    agents: list[ProfileDraft] = Field(min_length=3, max_length=5)
+    agents: list[ProfileDraft] = Field(min_length=4, max_length=6)
 
     @model_validator(mode="after")
     def distinct_profiles(self):
@@ -107,7 +107,7 @@ async def generate_team(harness, problem: Problem, model: str) -> TeamGeneration
             "workspaceMode (\"deliverables\" for Markdown docs, designed HTML dossiers/simulators, or browser-based HTML5 games; "
             "\"webapp\" for full-stack frontend + backend web applications), "
             "entryPath (suggested primary preview file/route, e.g. \"deliverables/index.html\" for deliverables or \"/\" for webapp), "
-            "and an agents array of 3 to 5 profiles. "
+            "and an agents array of 4 to 6 profiles. "
             "Choose the smallest team that covers the work. Invent distinct names and complementary, brief-specific roles. "
             "Every profile needs name, role, domain, introduction, personality, traits (2 to 5 short strings), "
             "strengths, weaknesses, systemPrompt, ownershipLane (concise non-overlapping file/domain scope to avoid turn-1 Git collisions), "

@@ -12,15 +12,14 @@ import {
   GitBranch,
   KanbanSquare,
   LineChart,
-  Pencil,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Users,
 } from "lucide-react";
 import {
   type ExperimentCatalog,
   type ExperimentConfig,
+  type GeneratedPersona,
   type HarnessCatalog,
   type HarnessSnapshot,
   type Persona,
@@ -37,6 +36,7 @@ import {
 import { Portrait, ProfileDialog } from "@/lib/api/chorus/harness-workspace";
 import { Kbd, modKey } from "./command-palette";
 import { harness, Mark, message, Sheet } from "./shell";
+import { TeamReviewStep } from "./team-review";
 
 const noSubscription = () => () => {};
 
@@ -142,7 +142,7 @@ function ModelPicker({
         >
           <SelectValue>{selectedLabel}</SelectValue>
         </SelectTrigger>
-        <SelectContent className="model-options" align="end" alignItemWithTrigger={false}>
+        <SelectContent align="end" alignItemWithTrigger={false} className="w-auto min-w-(--anchor-width) max-w-(--available-width)">
           {options.map((item) => (
             <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
           ))}
@@ -165,32 +165,25 @@ function CouncilLauncher({
 }) {
   const previous = previousRun?.config;
   const mod = useSyncExternalStore(noSubscription, modKey, () => "⌘");
-  const defaultProblem = catalog.problems[0];
   const [prompt, setPrompt] = useState("");
   const [model, setModel] = useState(previous?.model ?? catalog.defaultModel);
-  const [reasoning, setReasoning] = useState<ReasoningChoice>(previous?.reasoningEffort ?? "");
-  const [councilMode, setCouncilMode] = useState<"auto" | "custom">("auto");
-  const [councilOpen, setCouncilOpen] = useState(false);
+  const [reasoning, setReasoning] = useState<ReasoningChoice>(previous?.reasoningEffort ?? "medium");
+  const [teamInfoOpen, setTeamInfoOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [workspaceOverride, setWorkspaceOverride] = useState<"" | "deliverables" | "webapp">("");
-  const [maxCallsPerAgent, setMaxCallsPerAgent] = useState("");
-  const [maxTotalCalls, setMaxTotalCalls] = useState("");
+  const [maxBudgetUSD, setMaxBudgetUSD] = useState("");
   const [publicChecks, setPublicChecks] = useState(false);
-  const [generated, setGenerated] = useState<{
+  const [assembled, setAssembled] = useState<{
     team: TeamGeneration;
+    agents: GeneratedPersona[];
+    dirty: boolean;
     statement: string;
   } | null>(null);
-  const [roster, setRoster] = useState<string[]>(defaultProblem?.participantIds ?? []);
-  const [teamSheetOpen, setTeamSheetOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [profile, setProfile] = useState<Persona | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [generationError, setGenerationError] = useState("");
   const generationRequest = useRef<AbortController | null>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
-  const teamDialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => () => {
     generationRequest.current?.abort();
@@ -202,7 +195,7 @@ function CouncilLauncher({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.max(88, Math.min(el.scrollHeight, 260))}px`;
-  }, [prompt]);
+  }, [prompt, assembled]);
 
   const checkProfile = catalog.publicCheckProfile;
   const selectedModel = catalog.models.find((item) => item.id === model);
@@ -217,9 +210,6 @@ function CouncilLauncher({
     ? selectedModel.unavailableReason || "This model is unavailable."
     : undefined;
 
-  const agents = [...(generated?.team.agents ?? []), ...catalog.agents];
-  const selected = agents.filter((agent) => roster.includes(agent.id));
-  const usingGenerated = selected.some((agent) => "generationId" in agent);
   const trimmedPrompt = prompt.trim();
   const statementLimit = catalog.customStatementMaxBytes;
   const statementBytes = new TextEncoder().encode(prompt).length;
@@ -227,54 +217,23 @@ function CouncilLauncher({
     statementLimit > 0 && statementBytes > statementLimit
       ? "Shorten the prompt to fit the limit."
       : "";
-  const staleTeam =
-    councilMode === "custom" &&
-    usingGenerated &&
-    generated?.statement !== prompt;
-  const invalidRoster = councilMode === "custom" && roster.length === 0;
-  const parsedAgentCap = maxCallsPerAgent.trim() ? Number(maxCallsPerAgent) : undefined;
-  const parsedTotalCap = maxTotalCalls.trim() ? Number(maxTotalCalls) : undefined;
-  const invalidCaps =
-    (parsedAgentCap !== undefined && (!Number.isInteger(parsedAgentCap) || parsedAgentCap < 1 || parsedAgentCap > 500)) ||
-    (parsedTotalCap !== undefined && (!Number.isInteger(parsedTotalCap) || parsedTotalCap < 1 || parsedTotalCap > 2000));
+  const parsedBudget = maxBudgetUSD.trim() ? Number(maxBudgetUSD) : undefined;
+  const invalidBudget =
+    parsedBudget !== undefined && (!Number.isFinite(parsedBudget) || parsedBudget <= 0 || parsedBudget > 1000);
 
-  const canGenerate =
+  const canAssemble =
     !busy &&
     !generating &&
     Boolean(trimmedPrompt) &&
     !statementError &&
     Boolean(selectedModel) &&
-    !modelWarning;
-
-  const canLaunch =
-    !busy &&
-    !generating &&
-    Boolean(trimmedPrompt) &&
-    !statementError &&
     !modelWarning &&
-    !invalidRoster &&
-    !staleTeam &&
-    !invalidCaps;
-
-  const visibleAgents = agents
-    .filter((agent) =>
-      `${agent.name} ${agent.role}`.toLowerCase().includes(query.trim().toLowerCase()),
-    )
-    .toSorted((a, b) => Number(roster.includes(b.id)) - Number(roster.includes(a.id)));
+    !invalidBudget;
 
   function cancelGeneration() {
     generationRequest.current?.abort();
     generationRequest.current = null;
     setGenerating(false);
-    setGenerationError("");
-  }
-
-  function toggleAgent(id: string) {
-    if (generating) cancelGeneration();
-    setCouncilMode("custom");
-    setRoster((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
-    );
   }
 
   function applyStarter(starter: ShowcaseStarter) {
@@ -290,27 +249,29 @@ function CouncilLauncher({
     });
   }
 
-  async function generatePreview() {
-    if (!canGenerate || !selectedModel || generationRequest.current) return;
+  async function assembleTeam() {
+    if (!canAssemble || !selectedModel || generationRequest.current) return;
     const controller = new AbortController();
     generationRequest.current = controller;
     setGenerating(true);
-    setGenerationError("");
     setError("");
-    setCouncilMode("custom");
     try {
       const team = await harness.generateTeam(
         { problemId: "other", customStatement: prompt, model: selectedModel.id },
         controller.signal,
       );
       if (generationRequest.current !== controller) return;
-      setGenerated({ team, statement: prompt });
-      setRoster(team.agents.map((agent) => agent.id));
+      setAssembled({
+        team,
+        agents: team.agents,
+        dirty: false,
+        statement: prompt,
+      });
     } catch (err) {
       if (generationRequest.current !== controller) return;
-      setGenerationError(
+      setError(
         err instanceof DOMException && err.name === "TimeoutError"
-          ? "Council generation took too long. Try Generate preview again."
+          ? "Team assembly took too long. Try again."
           : message(err),
       );
     } finally {
@@ -321,27 +282,39 @@ function CouncilLauncher({
     }
   }
 
-  async function submit() {
-    if (!canLaunch || generationRequest.current) return;
+  async function buildSession() {
+    if (!assembled || busy || generating || assembled.agents.length === 0) return;
     setBusy(true);
     setError("");
     try {
-      const autoMode = councilMode === "auto";
+      if (assembled.dirty) {
+        await harness.updateTeam(assembled.team.id, {
+          agents: assembled.agents.map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            role: agent.role,
+            domain: agent.domain,
+            introduction: agent.introduction,
+            personality: agent.personality,
+            traits: agent.traits,
+            strengths: agent.strengths,
+            weaknesses: agent.weaknesses,
+            systemPrompt: agent.systemPrompt,
+            ownershipLane: agent.ownershipLane ?? null,
+            initialTodos: agent.initialTodos ?? [],
+          })),
+        });
+      }
       const run = await harness.createExperiment({
         problemId: "other",
-        customStatement: prompt,
+        customStatement: assembled.statement,
         model,
         mode: "council-v1",
-        ...(autoMode
-          ? { autoGenerateTeam: true }
-          : {
-              participantIds: roster,
-              ...(usingGenerated && generated ? { teamGenerationId: generated.team.id } : {}),
-            }),
+        teamGenerationId: assembled.team.id,
+        participantIds: assembled.agents.map((agent) => agent.id),
         ...(supportsReasoning && reasoning ? { reasoningEffort: reasoning } : {}),
         ...(workspaceOverride ? { workspaceMode: workspaceOverride } : {}),
-        ...(parsedAgentCap !== undefined ? { maxCallsPerAgent: parsedAgentCap } : {}),
-        ...(parsedTotalCap !== undefined ? { maxTotalCalls: parsedTotalCap } : {}),
+        ...(parsedBudget !== undefined ? { maxBudgetUSD: parsedBudget } : {}),
         ...(publicChecks && checkProfile ? { publicChecks: checkProfile.digest } : {}),
       });
       await start(run);
@@ -354,17 +327,62 @@ function CouncilLauncher({
 
   const reasoningEntry = reasoningOptions.find((item) => item.value === reasoning) ?? reasoningOptions[0];
   const hasAdvancedOverrides = Boolean(
-    workspaceOverride || maxCallsPerAgent.trim() || maxTotalCalls.trim() || publicChecks,
+    workspaceOverride || maxBudgetUSD.trim() || publicChecks,
   );
 
+  if (assembled) {
+    return (
+      <TeamReviewStep
+        prompt={assembled.statement}
+        modelLabel={selectedModel?.label ?? model}
+        reasoningLabel={supportsReasoning ? (reasoning ? `Reasoning: ${reasoningEntry.shortLabel}` : "Default reasoning") : undefined}
+        budgetLabel={parsedBudget !== undefined ? `Budget: $${parsedBudget}` : undefined}
+        agents={assembled.agents}
+        busy={busy}
+        regenerating={generating}
+        error={error}
+        mod={mod}
+        onBack={() => {
+          setError("");
+          setAssembled(null);
+        }}
+        onRegenerate={() => void assembleTeam()}
+        onUpdateAgent={(updated) => {
+          setAssembled((current) =>
+            current
+              ? {
+                  ...current,
+                  dirty: true,
+                  agents: current.agents.map((item) => (item.id === updated.id ? updated : item)),
+                }
+              : current,
+          );
+        }}
+        onRemoveAgent={(id) => {
+          setAssembled((current) =>
+            current && current.agents.length > 1
+              ? {
+                  ...current,
+                  dirty: true,
+                  agents: current.agents.filter((item) => item.id !== id),
+                }
+              : current,
+          );
+        }}
+        onBuild={() => void buildSession()}
+      />
+    );
+  }
+
   return (
-    <section className="studio-home" aria-label="New council session">
+    <section className="studio-home" aria-label="New team session">
       <div className="studio-home-inner">
         <header className="studio-hero">
-          <div className="studio-hero-mark" aria-hidden="true">
+          <div className="studio-hero-brand">
             <Mark />
+            <strong>Chorus</strong>
           </div>
-          <h1>Assemble a council. Build anything.</h1>
+          <h1>Build anything with your own agent team</h1>
         </header>
 
         <div className="studio-composer-card">
@@ -388,7 +406,7 @@ function CouncilLauncher({
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault();
-                void submit();
+                void assembleTeam();
               }
             }}
           />
@@ -419,7 +437,7 @@ function CouncilLauncher({
                   >
                     <SelectValue>{selectedModel?.hiddenFromPicker ? selectedModel.label : undefined}</SelectValue>
                   </SelectTrigger>
-                  <SelectContent className="model-options" align="start" alignItemWithTrigger={false}>
+                  <SelectContent align="start" alignItemWithTrigger={false} className="w-auto min-w-(--anchor-width) max-w-(--available-width)">
                     {modelOptions.map((item) => (
                       <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
                     ))}
@@ -437,7 +455,7 @@ function CouncilLauncher({
                     <SelectTrigger
                       id="reasoning-effort"
                       aria-label="Reasoning effort"
-                      className="studio-pill-trigger studio-pill-subtle"
+                      className="studio-pill-trigger"
                     >
                       <SelectValue>
                         {reasoning ? `Reasoning: ${reasoningEntry.shortLabel}` : "Reasoning"}
@@ -456,25 +474,15 @@ function CouncilLauncher({
 
               <button
                 type="button"
-                className={`studio-pill-btn${councilOpen ? " active" : ""}${councilMode === "auto" ? " accent" : ""}`}
-                aria-expanded={councilOpen}
+                className={`studio-pill-btn${teamInfoOpen ? " active" : ""}`}
+                aria-expanded={teamInfoOpen}
                 aria-controls="council-studio-panel"
                 onClick={() => {
-                  setCouncilOpen((open) => !open);
+                  setTeamInfoOpen((open) => !open);
                   setAdvancedOpen(false);
                 }}
               >
-                {councilMode === "auto" ? (
-                  <>
-                    <Sparkles aria-hidden="true" />
-                    <span>Council: Auto</span>
-                  </>
-                ) : (
-                  <>
-                    <Users aria-hidden="true" />
-                    <span>Council: {selected.length} {selected.length === 1 ? "agent" : "agents"}</span>
-                  </>
-                )}
+                <span>Team: Auto</span>
                 <ChevronDown className="studio-pill-chevron" aria-hidden="true" />
               </button>
 
@@ -487,7 +495,7 @@ function CouncilLauncher({
                 title="Advanced options"
                 onClick={() => {
                   setAdvancedOpen((open) => !open);
-                  setCouncilOpen(false);
+                  setTeamInfoOpen(false);
                 }}
               >
                 <SlidersHorizontal aria-hidden="true" />
@@ -497,124 +505,25 @@ function CouncilLauncher({
             <button
               type="button"
               className="studio-launch-btn"
-              disabled={!canLaunch}
-              onClick={() => void submit()}
+              disabled={!canAssemble}
+              onClick={() => void assembleTeam()}
             >
-              <span>{busy ? (councilMode === "auto" ? "Assembling…" : "Starting…") : "Start"}</span>
-              {!busy && <Kbd keys={[mod, "↵"]} />}
-              {!busy && <ArrowUp aria-hidden="true" className="studio-launch-arrow" />}
+              <span>{generating ? "Assembling…" : "Assemble team"}</span>
+              {!generating && <Kbd keys={[mod, "↵"]} />}
+              {!generating && <ArrowUp aria-hidden="true" className="studio-launch-arrow" />}
             </button>
           </div>
 
-          {councilOpen && (
+          {teamInfoOpen && (
             <section
               id="council-studio-panel"
               className="studio-drawer-panel"
-              aria-label="Council configuration"
+              aria-label="Team configuration"
             >
-              <div className="studio-drawer-head">
-                <div className="studio-mode-switch" role="group" aria-label="Council assembly mode">
-                  <button
-                    type="button"
-                    aria-pressed={councilMode === "auto"}
-                    onClick={() => setCouncilMode("auto")}
-                  >
-                    <Sparkles aria-hidden="true" />
-                    Auto-assemble
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={councilMode === "custom"}
-                    onClick={() => setCouncilMode("custom")}
-                  >
-                    <Users aria-hidden="true" />
-                    Customize team
-                  </button>
-                </div>
-
-                {councilMode === "custom" && (
-                  <div className="studio-drawer-actions">
-                    <button
-                      type="button"
-                      className="subtle-btn"
-                      aria-haspopup="dialog"
-                      onClick={() => {
-                        setQuery("");
-                        setTeamSheetOpen(true);
-                      }}
-                    >
-                      <Pencil aria-hidden="true" />
-                      Edit roles
-                    </button>
-                    <button
-                      type="button"
-                      className="subtle-btn"
-                      disabled={!canGenerate}
-                      onClick={() => void generatePreview()}
-                    >
-                      <Sparkles aria-hidden="true" />
-                      {generating ? "Generating…" : "Generate preview"}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {councilMode === "auto" ? (
-                <p className="studio-drawer-copy">
-                  On launch, Chorus designs 3–5 tailored specialist personas with clear file ownership
-                  lanes and starter todos for your prompt, then begins building immediately.
-                </p>
-              ) : (
-                <>
-                  {selected.length > 0 && (
-                    <ul className="studio-agent-grid" role="list" aria-label="Selected agents">
-                      {selected.map((agent) => (
-                        <li key={agent.id}>
-                          <span aria-hidden="true" className="studio-agent-portrait">
-                            <Portrait agent={agent} />
-                          </span>
-                          {"generationId" in agent ? (
-                            <button
-                              type="button"
-                              className="generated-agent-preview"
-                              aria-label={`View ${agent.name} profile`}
-                              onClick={() => setProfile(agent)}
-                            >
-                              <span>{agent.name}</span>
-                              <small>
-                                {agent.role}
-                                {"ownershipLane" in agent && agent.ownershipLane ? ` · ${agent.ownershipLane}` : ""}
-                              </small>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="generated-agent-preview"
-                              aria-label={`View ${agent.name} profile`}
-                              onClick={() => setProfile(agent)}
-                            >
-                              <span>{agent.name}</span>
-                              {agent.role && agent.role !== agent.name && <small>{agent.role}</small>}
-                            </button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {invalidRoster && <p role="status" className="notice">Choose at least one agent.</p>}
-                  {generating && (
-                    <p role="status" className="notice">
-                      Generating council with {selectedModel?.label}…
-                    </p>
-                  )}
-                  {generationError && <p role="alert">{generationError}</p>}
-                  {staleTeam && !generating && (
-                    <p role="status" className="notice">
-                      Prompt changed since preview. Generate preview again, switch to Auto-assemble, or edit roles.
-                    </p>
-                  )}
-                </>
-              )}
+              <p className="studio-drawer-copy">
+                {selectedModel?.label ?? model} will assemble 4–6 tailored specialist agents for your prompt.
+                You can inspect and edit every agent’s role, personality, and starter tasks before building.
+              </p>
             </section>
           )}
 
@@ -647,33 +556,23 @@ function CouncilLauncher({
 
                 <div className="studio-adv-numbers">
                   <label>
-                    <span>Max calls / agent</span>
+                    <span>Budget limit (USD)</span>
                     <input
                       type="number"
-                      min={1}
-                      max={500}
-                      placeholder="Default"
-                      value={maxCallsPerAgent}
-                      onChange={(event) => setMaxCallsPerAgent(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    <span>Total call limit</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={2000}
-                      placeholder="Default"
-                      value={maxTotalCalls}
-                      onChange={(event) => setMaxTotalCalls(event.target.value)}
+                      min={0.01}
+                      max={1000}
+                      step={0.5}
+                      placeholder="No limit"
+                      value={maxBudgetUSD}
+                      onChange={(event) => setMaxBudgetUSD(event.target.value)}
                     />
                   </label>
                 </div>
               </div>
 
-              {invalidCaps && (
+              {invalidBudget && (
                 <p role="status" className="notice">
-                  Use 1–500 calls per agent and 1–2000 total calls.
+                  Use a budget between $0.01 and $1,000 USD.
                 </p>
               )}
 
@@ -740,55 +639,6 @@ function CouncilLauncher({
           </div>
         </section>
       </div>
-
-      {teamSheetOpen && (
-        <Sheet
-          title="Edit roles"
-          dialogRef={teamDialog}
-          close={() => setTeamSheetOpen(false)}
-        >
-          <label className="search">
-            <Search />
-            <input
-              autoFocus
-              aria-label="Search agents"
-              value={query}
-              placeholder="Search agents…"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          <div className="filter-row">
-            <span>{roster.length} selected</span>
-          </div>
-          <div className="roster-list experiment-roster">
-            {visibleAgents.map((agent) => (
-              <div key={agent.id} className="persona">
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${agent.name}`}
-                  checked={roster.includes(agent.id)}
-                  onChange={() => toggleAgent(agent.id)}
-                />
-                <button
-                  type="button"
-                  className="persona-info"
-                  aria-label={`View ${agent.name} profile`}
-                  onClick={() => setProfile(agent)}
-                >
-                  <Portrait agent={agent} />
-                  <span>
-                    <b>{agent.name}</b>
-                    {agent.role && agent.role !== agent.name && <small>{agent.role}</small>}
-                  </span>
-                </button>
-              </div>
-            ))}
-            {!visibleAgents.length && <p>No matching agents.</p>}
-          </div>
-        </Sheet>
-      )}
-
-      {profile && <ProfileDialog agent={profile} close={() => setProfile(null)} />}
     </section>
   );
 }

@@ -2163,6 +2163,20 @@
           ],
           "default": null,
           "title": "Maxtotalcalls"
+        },
+        "maxBudgetUSD": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxbudgetusd"
         }
       },
       "required": [
@@ -2470,6 +2484,19 @@
           ],
           "default": null,
           "title": "Councilmaxtotalcalls"
+        },
+        "councilMaxBudgetUSD": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Councilmaxbudgetusd"
         }
       },
       "required": [
@@ -4693,8 +4720,8 @@
           "items": {
             "$ref": "#/$defs/GeneratedPersona"
           },
-          "maxItems": 5,
-          "minItems": 3,
+          "maxItems": 10,
+          "minItems": 1,
           "title": "Agents",
           "type": "array"
         },
@@ -4751,6 +4778,19 @@
           ],
           "default": null,
           "title": "Councilmaxtotalcalls"
+        },
+        "councilMaxBudgetUSD": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Councilmaxbudgetusd"
         }
       },
       "required": [

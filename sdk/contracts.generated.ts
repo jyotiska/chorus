@@ -498,6 +498,7 @@ export type Workspacemode = ("deliverables" | "webapp") | null;
 export type Entrypath = string | null;
 export type Councilmaxcallsperagent = number | null;
 export type Councilmaxtotalcalls = number | null;
+export type Councilmaxbudgetusd = number | null;
 export type Error1 = string;
 export type Createdat3 = string;
 export type Updatedat1 = string;
@@ -555,6 +556,7 @@ export type Workspacemode1 = ("deliverables" | "webapp") | null;
 export type Autogenerateteam = boolean;
 export type Maxcallsperagent = number | null;
 export type Maxtotalcalls = number | null;
+export type Maxbudgetusd = number | null;
 export type Id15 = string;
 export type Name5 = string;
 export type Status8 = string;
@@ -610,14 +612,15 @@ export type Solvingseconds2 = number;
 export type Unavailablereason2 = string | null;
 export type Id17 = string;
 /**
- * @minItems 3
- * @maxItems 5
+ * @minItems 1
+ * @maxItems 10
  */
 export type Agents10 = GeneratedPersona[];
 export type Workspacemode2 = ("deliverables" | "webapp") | null;
 export type Entrypath1 = string | null;
 export type Councilmaxcallsperagent1 = number | null;
 export type Councilmaxtotalcalls1 = number | null;
+export type Councilmaxbudgetusd1 = number | null;
 export type Problemid2 = string;
 export type Customstatement1 = string | null;
 export type Model6 = string;
@@ -1095,6 +1098,7 @@ export interface ExperimentState {
   entryPath?: Entrypath;
   councilMaxCallsPerAgent?: Councilmaxcallsperagent;
   councilMaxTotalCalls?: Councilmaxtotalcalls;
+  councilMaxBudgetUSD?: Councilmaxbudgetusd;
 }
 export interface PlanningCompletion {
   agentId: Agentid6;
@@ -1363,6 +1367,7 @@ export interface ExperimentConfig {
   autoGenerateTeam?: Autogenerateteam;
   maxCallsPerAgent?: Maxcallsperagent;
   maxTotalCalls?: Maxtotalcalls;
+  maxBudgetUSD?: Maxbudgetusd;
 }
 export interface CampaignSummary {
   id: Id15;
@@ -1451,6 +1456,7 @@ export interface TeamGeneration {
   entryPath?: Entrypath1;
   councilMaxCallsPerAgent?: Councilmaxcallsperagent1;
   councilMaxTotalCalls?: Councilmaxtotalcalls1;
+  councilMaxBudgetUSD?: Councilmaxbudgetusd1;
 }
 export interface TeamGenerationRequest {
   problemId: Problemid2;
